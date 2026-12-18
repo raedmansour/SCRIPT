@@ -18,3 +18,7 @@ models/
 *.pem
 *.key
 credentials.json
+.venv/
+.script-data/
+*.sqlite3
+*.sqlite3-*

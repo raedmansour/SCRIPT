@@ -122,6 +122,12 @@ class OutputDirectory:
         name=output_name(arabic.path,suffix)
         if os.path.lexists(self.directory/name) and not reprocess:raise EngineError(ErrorCode.DUPLICATE,'An enhanced subtitle already exists; reprocessing must be authorized.')
 
+    def before_publish(self,temp,dest,receipt,arabic,english):
+        """Optional durable intent hook before the exclusive filesystem operation."""
+
+    def publication_collision(self):
+        """Optional durable intent hook on a failed exclusive publication."""
+
     def publish(self,cues: tuple[Cue,...],arabic: Subtitle,english: Subtitle,suffix,key,reprocess,cancellation: Cancellation):
         self.check_available(arabic,suffix,reprocess);data=serialize(cues);temp=None
         try:
@@ -142,11 +148,18 @@ class OutputDirectory:
                     if not reprocess:raise EngineError(ErrorCode.DUPLICATE,'An enhanced subtitle already exists.')
                     version+=1;continue
                 cancellation.check()
+                receipt=OutputReceipt(dest,sha256(data).hexdigest(),len(cues),key)
+                self.before_publish(temp,dest,receipt,arabic,english)
                 try:_publish_no_replace(temp,dest)
                 except FileExistsError:
+                    self.publication_collision()
                     if not reprocess:raise EngineError(ErrorCode.DUPLICATE,'An enhanced subtitle was published concurrently.') from None
                     version+=1;continue
-                return OutputReceipt(dest,sha256(data).hexdigest(),len(cues),key)
+                if os.name!='nt':
+                    descriptor=os.open(self.directory,os.O_RDONLY)
+                    try:os.fsync(descriptor)
+                    finally:os.close(descriptor)
+                return receipt
             raise EngineError(ErrorCode.OUTPUT,'Output revision limit exceeded.')
         except OSError:raise EngineError(ErrorCode.OUTPUT,'Atomic no-overwrite subtitle publication failed.') from None
         finally:

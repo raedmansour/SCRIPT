@@ -100,7 +100,7 @@ class Reservation:
 @dataclass(frozen=True)
 class UsageRecord:
     reservation: Reservation
-    duration_seconds: float
+    duration_seconds: float | None
     retry: bool
     provider_tokens: Tokens | None
     calculated_cost: Money | None
@@ -124,7 +124,7 @@ class UsageRecord:
 class UsageSummary:
     requests: int
     retries: int
-    duration_seconds: float
+    duration_seconds: float | None
     provider_tokens: Tokens
     estimated_tokens: Tokens
     known_estimated_request_cost: Money | None
@@ -196,4 +196,5 @@ class UsageLedger:
             vals=[source(r) for r in rows];known=[v for v in vals if v is not None]
             return (Money(sum(v.amount for v in known),known[0].currency) if known and len({v.currency for v in known})==1 else None,len(vals)-len(known))
         est,eu=cost_sum(lambda r:r.reservation.estimated_cost);c,cu=cost_sum(lambda r:r.calculated_cost);p,pu=cost_sum(lambda r:r.provider_reported_cost);b,bu=cost_sum(lambda r:r.actual_billing)
-        return UsageSummary(len(rows),sum(r.retry for r in rows),sum(r.duration_seconds for r in rows),token_sum(lambda r:r.provider_tokens),token_sum(lambda r:r.reservation.estimated_tokens),est,eu,c,cu,p,pu,b,bu)
+        duration=sum(r.duration_seconds for r in rows) if all(r.duration_seconds is not None for r in rows) else None
+        return UsageSummary(len(rows),sum(r.retry for r in rows),duration,token_sum(lambda r:r.provider_tokens),token_sum(lambda r:r.reservation.estimated_tokens),est,eu,c,cu,p,pu,b,bu)

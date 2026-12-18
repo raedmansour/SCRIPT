@@ -121,6 +121,7 @@ class Job:
     budget: BudgetLimits = field(default_factory=BudgetLimits)
     pricing: Pricing | None = None
     reprocess: bool = False
+    expected_hashes: tuple[str,str] | None = None
 
 
 @dataclass(frozen=True)

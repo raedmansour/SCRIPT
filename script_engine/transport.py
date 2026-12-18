@@ -39,7 +39,8 @@ class HttpTransport:
     A remote server may continue processing after local cancellation. Accounting
     therefore treats dispatched-timeout and cancellation charges as uncertain.
     """
-    def __init__(self,max_response_bytes=4_000_000):self.max_response_bytes=max_response_bytes
+    def __init__(self,max_response_bytes=4_000_000,*,connector=None):
+        self.max_response_bytes=max_response_bytes;self.connector=connector
 
     def send(self,request,cancellation):
         cancellation.check();parsed=urlsplit(request.url);deadline=monotonic()+request.timeout
@@ -51,6 +52,7 @@ class HttpTransport:
             try:
                 if parsed.scheme=='https':connection=http.client.HTTPSConnection(parsed.hostname,parsed.port,timeout=request.timeout,context=ssl.create_default_context())
                 else:connection=http.client.HTTPConnection(parsed.hostname,parsed.port,timeout=request.timeout)
+                if self.connector is not None:connection._create_connection=self.connector
                 with lock:state['connection']=connection
                 if stopped.is_set():return
                 connection.connect()

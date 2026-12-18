@@ -45,6 +45,8 @@ class SubtitleEngine:
         if job.pricing is not None and (job.pricing.provider_id!=config.id or job.pricing.model!=config.model or job.pricing.effective_date>datetime.now(timezone.utc).date()):
             raise EngineError(ErrorCode.CONFIGURATION,'Pricing must correspond to the selected provider and model.')
         arabic=read_srt(job.arabic_path);english=read_srt(job.english_path)
+        if job.expected_hashes is not None and job.expected_hashes!=(arabic.sha256,english.sha256):
+            raise EngineError(ErrorCode.INCOMPATIBLE,'Source fingerprints no longer match the authorized job.')
         if arabic.path==english.path or arabic.sha256==english.sha256:raise EngineError(ErrorCode.INCOMPATIBLE,'Both distinct bilingual inputs are required.')
         alignment=analyze(arabic,english,job.evidence)
         plan=prepare(arabic,english,alignment,job.options,acknowledge_unmatched=job.authorization.acknowledge_unmatched)
@@ -76,7 +78,11 @@ class SubtitleEngine:
             for attempt in range(job.options.retry.attempts):
                 cancellation.check()
                 if requests>=job.options.max_requests:raise EngineError(ErrorCode.REQUEST_LIMIT,'Job request limit reached.')
-                reservation=self.ledger.reserve(job.id,config.id,config.model,estimated,job.pricing,job.budget,metered=config.metered)
+                reserve_batch=getattr(self.ledger,'reserve_for_batch',None)
+                if reserve_batch is None:
+                    reservation=self.ledger.reserve(job.id,config.id,config.model,estimated,job.pricing,job.budget,metered=config.metered)
+                else:
+                    reservation=reserve_batch(batch_key,job.id,config.id,config.model,estimated,job.pricing,job.budget,metered=config.metered)
                 if cancellation.cancelled:self.ledger.release_unsent(reservation);cancellation.check()
                 requests+=1;start=monotonic();response=None;error=None
                 try:
@@ -84,10 +90,16 @@ class SubtitleEngine:
                     result=validate_response(response.text,batch,job.options,review_texts)
                 except EngineError as exc:error=exc
                 except Exception:error=EngineError(ErrorCode.INVALID_RESPONSE,'Adapter or response validation failed.',uncertain_charge=True)
-                self.ledger.settle(reservation,duration=monotonic()-start,retry=attempt>0,tokens=response.tokens if response else (error.usage if error else None),pricing=job.pricing,reported_cost=response.reported_cost if response else (error.reported_cost if error else None),error=error.code if error else None,resolved_model=response.resolved_model if response else None,upstream=response.upstream if response else None)
+                settlement=dict(duration=monotonic()-start,retry=attempt>0,tokens=response.tokens if response else (error.usage if error else None),pricing=job.pricing,reported_cost=response.reported_cost if response else (error.reported_cost if error else None),error=error.code if error else None,resolved_model=response.resolved_model if response else None,upstream=response.upstream if response else None)
+                entry={'response':json.dumps(result.response,ensure_ascii=False)} if error is None else None
+                durable_settle=getattr(self.ledger,'settle_with_cache',None)
+                if durable_settle is not None:
+                    durable_settle(reservation,batch_key,entry,uncertain=bool(error and error.uncertain_charge),**settlement)
+                else:
+                    self.ledger.settle(reservation,**settlement)
+                    if entry is not None:self.cache.put(batch_key,entry)
                 cancellation.check()
                 if error is None:
-                    self.cache.put(batch_key,{'response':json.dumps(result.response,ensure_ascii=False)})
                     return result
                 may_retry=error.retryable and error.code!=ErrorCode.CANCELLED
                 reported_usage=error.usage is not None and error.usage.input is not None and error.usage.output is not None

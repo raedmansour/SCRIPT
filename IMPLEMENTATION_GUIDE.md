@@ -53,3 +53,13 @@ Stage 01 is the completed standalone Python subtitle intelligence engine checkpo
 - Preserve the approved V3.4 frontend. Stage 05 should reuse the existing provider, manual model, usage, media actions, automation, status and localization components via the service layer and reconcile the historical preview defaults with these engine contracts. The architecture document identifies missing controls and future mappings. No backend, media integration, Docker deployment or UI connection/redesign has begun in Stage 01. Bazarr remains responsible for subtitle downloading.
 
 Stage 01 verification is engineering-only. The next stage awaits owner review.
+
+## Stage 02 backend handoff
+
+Stage 02 provides the independent Python FastAPI/SQLite backend. The approved V3.4 frontend and simulated service layer remain intact. See [backend architecture and versioned API contracts](docs/stage02-backend.md) and [Stage 02 engineering report](docs/stage02-report.md).
+
+- Use the backend job admission, trusted scope registration and durable worker interfaces. Discovery, scans and scheduling must remain separate from inference authorization. Stage 03 will supply trusted media identities, scope expansion and mapped paths. No public HTTP endpoint accepts arbitrary filesystem paths or claimed eligibility.
+- Persisted manual processing is the fresh-install default. An explicit owner policy enables automatic admission of newly eligible pairs only. Provider/model selection is explicit, with no fallback. Credential metadata, immutable execution snapshots, append-only authorization evidence and transactional budgets are server-owned.
+- Preserve source fingerprints, validated input/output roots, established Stage 01 translation policies, encrypted batch recovery, outstanding accounting evidence, NOIR output with atomic no-overwrite publication, and restart receipts. API job completion signifies structural processing and publication only. Live AI quality remains unverified.
+- The local CLI requires separate vault and owner authentication secrets, binds loopback and leaves inference capability disabled by default. Future Docker/network access requires a private local data volume, mounted secrets and authenticated TLS. See backend architecture documentation for backup, restore and SQLite journal selection.
+- Stage 05 should connect the existing service layer to /api/v1 and adopt typed job progress, error codes, costs, prices and authorization records as documented. Preserve V3.4 and its Arabic/English localization patterns. The Stage 02 checkpoint awaits owner review before Stage 03.

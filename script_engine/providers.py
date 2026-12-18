@@ -190,7 +190,12 @@ class BaseAdapter:
         if not isinstance(body,dict):raise EngineError(ErrorCode.INVALID_RESPONSE,'Provider did not return a valid JSON object.',uncertain_charge=method=='POST')
         # A remote service must not echo supplied credentials into returned data.
         secret=request.headers.get('x-goog-api-key') or request.headers.get('Authorization','').removeprefix('Bearer ')
-        if secret and secret.encode('utf8') in response.body:
+        def contains_secret(value):
+            if isinstance(value,str):return secret in value
+            if isinstance(value,dict):return any(contains_secret(k) or contains_secret(v) for k,v in value.items())
+            if isinstance(value,list):return any(contains_secret(v) for v in value)
+            return False
+        if secret and (secret.encode('utf8') in response.body or contains_secret(body)):
             raise EngineError(ErrorCode.INVALID_RESPONSE,'Provider returned sensitive credential material.',uncertain_charge=method=='POST')
         if body.get('error'):
             error=body['error'];status=error.get('code') if isinstance(error,dict) else None

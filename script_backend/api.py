@@ -1,0 +1,306 @@
+"""FastAPI application factory. Business state lives in dedicated services."""
+from contextlib import asynccontextmanager
+from dataclasses import asdict
+from typing import Annotated, Literal
+import sqlite3
+
+from fastapi import FastAPI, APIRouter, Depends, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.responses import Response
+from hashlib import sha256
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from starlette.exceptions import HTTPException
+from script_engine.errors import EngineError, Cancellation
+from script_engine.accounting import Money
+from .contracts import Login, Preferences, Mode, Budget, Provider, ProviderView, Credential, Active, Price, BillingEvidence, Admission, Action, JobView, UsageView, ErrorEnvelope
+from .db import encode, decode, now
+from .security import Config
+from .service import Service, fail
+from .jobs import JobManager
+
+
+def json_data(value):
+    # Keep exact Decimal monetary representations as strings.
+    return decode(encode(value))
+
+
+def problem(code, status):
+    return JSONResponse({'error':{'code':str(code),'parameters':{}}},status_code=status,headers={'Cache-Control':'no-store'})
+
+
+class BodyLimit:
+    def __init__(self, app, limit=64*1024):
+        self.app = app
+        self.limit = limit
+
+    async def __call__(self, scope, receive, send):
+        if scope['type']!='http':
+            return await self.app(scope,receive,send)
+        size = 0
+        messages = []
+        started = False
+        if scope['method'] in ('POST','PUT','PATCH','DELETE'):
+            while True:
+                message = await receive()
+                if message['type']=='http.disconnect':
+                    return
+                size += len(message.get('body',b''))
+                if size > self.limit or len(messages)>1024:
+                    return await problem('request_too_large',413)(scope,receive,send)
+                messages.append(message)
+                if not message.get('more_body',False):
+                    break
+        async def replay():
+            if messages:
+                return messages.pop(0)
+            return await receive()
+        async def private_send(message):
+            nonlocal started
+            if message['type']=='http.response.start':
+                started = True
+                message['headers'] = [(k,v) for k,v in message['headers'] if k.lower()!=b'cache-control']
+                message['headers'].append((b'cache-control',b'no-store'))
+                message['headers'].append((b'x-content-type-options',b'nosniff'))
+            await send(message)
+        try:
+            return await self.app(scope,replay,private_send)
+        except Exception:
+            if started:
+                raise RuntimeError('Response interrupted') from None
+            return await problem('internal_error',500)(scope,replay,private_send)
+
+
+Offset = Annotated[int,Query(ge=0,le=1000000)]
+Limit = Annotated[int,Query(ge=1,le=100)]
+
+
+def create_app(config=None, *, transport_factory=None, background=True):
+    config = config or Config.from_env()
+    service = Service(config, transport_factory=transport_factory)
+    manager = JobManager(service)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        manager.start(background=background)
+        app.state.ready = True
+        try:
+            yield
+        finally:
+            app.state.ready = False
+            manager.close()
+
+    app = FastAPI(title='SCRIPT Backend',version='1.0.0',lifespan=lifespan,
+                  responses={code:{'model':ErrorEnvelope} for code in (400,401,403,404,409,413,422,500,503)})
+    app.add_middleware(BodyLimit)
+    app.state.service,app.state.manager = service,manager
+    app.state.ready = False
+
+    @app.exception_handler(EngineError)
+    async def engine_error(request,exc):
+        code = str(exc.code)
+        status = 401 if code=='authentication_required' else 403 if code=='unauthorized' else 404 if code=='not_found' else 409 if code in (
+            'duplicate','invalid_transition','uncertain_charge_authorization','cache_in_use','missing_prerequisites','source_changed','budget','provider_unavailable','publication_unverified') else 400
+        return problem(code,status)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request,exc):
+        return problem('invalid_request',422)
+
+    @app.exception_handler(ValueError)
+    async def value_error(request,exc):
+        return problem('invalid_request',422)
+
+    @app.exception_handler(sqlite3.OperationalError)
+    async def database_error(request,exc):
+        return problem('storage_unavailable',503)
+
+    @app.exception_handler(sqlite3.IntegrityError)
+    async def integrity_error(request,exc):
+        return problem('conflict',409)
+
+    @app.exception_handler(HTTPException)
+    async def http_error(request,exc):
+        return problem('not_found' if exc.status_code==404 else 'http_error',exc.status_code)
+
+    @app.exception_handler(Exception)
+    async def internal_error(request,exc):
+        return problem('internal_error',500)
+
+    bearer = HTTPBearer(auto_error=False)
+
+    def owner(credentials: Annotated[HTTPAuthorizationCredentials | None,Depends(bearer)]):
+        if not credentials or len(credentials.credentials)>256:
+            fail('authentication_required')
+        return service.sessions.check(credentials.credentials)
+
+    public = APIRouter(prefix='/api/v1')
+    protected = APIRouter(prefix='/api/v1',dependencies=[Depends(owner)])
+
+    @public.get('/health')
+    def health():
+        return {'status':'ok','api_version':1}
+
+    @public.get('/ready')
+    def ready():
+        try:
+            with service.db.transaction() as connection:
+                connection.execute('SELECT 1 FROM settings LIMIT 1')
+            if app.state.ready and manager.lock.file:
+                return {'status':'ready'}
+        except sqlite3.Error:
+            pass
+        return problem('not_ready',503)
+
+    @public.post('/auth/session')
+    def login(body: Login):
+        return service.sessions.create(body.owner_token.get_secret_value())
+
+    @protected.get('/auth/session')
+    def session():
+        return {'authenticated':True,'role':'owner'}
+
+    @protected.delete('/auth/session')
+    def logout(actor: Annotated[str,Depends(owner)]):
+        service.sessions.revoke(actor)
+        return {'revoked':True}
+
+    @protected.get('/settings')
+    def settings():
+        return service.settings()
+
+    @protected.put('/settings')
+    def preferences(body: Preferences):
+        service.preferences(body.model_dump(mode='json'))
+        manager.wake.set()
+        return service.settings()
+
+    @protected.put('/processing-mode')
+    def mode(body: Mode):
+        service.mode(body.mode,body.allow_paid)
+        return service.settings()
+
+    @protected.put('/budget')
+    def set_budget(body: Budget):
+        service.set_budget(body.model_dump(mode='json'))
+        return service.settings()['budget']
+
+    @protected.get('/budget')
+    def get_budget():
+        return service.settings()['budget']
+
+    @protected.get('/providers',response_model=list[ProviderView])
+    def providers(offset: Offset=0,limit: Limit=50):
+        return service.providers(offset,limit)
+
+    @protected.put('/providers/{id}',response_model=ProviderView)
+    def put_provider(id: str,body: Provider):
+        return service.put_provider(id,body.model_dump(mode='json'))
+
+    @protected.put('/providers/{id}/credential')
+    def set_credential(id: str,body: Credential):
+        return service.credential(id,body.secret.get_secret_value())
+
+    @protected.delete('/providers/{id}/credential')
+    def remove_credential(id: str):
+        return service.credential(id,None)
+
+    @protected.post('/providers/{id}/models')
+    def models(id: str,offset: Offset=0,limit: Limit=50):
+        values = service.adapter(id).models(Cancellation())
+        return {'items':[asdict(x) for x in values[offset:offset+limit]],'total':len(values)}
+
+    @protected.post('/providers/{id}/connection-test')
+    def test_connection(id: str):
+        return asdict(service.adapter(id).test_connection(Cancellation()))
+
+    @protected.put('/selection')
+    def selection(body: Active):
+        return service.select(body.provider_id,body.model)
+
+    @protected.delete('/selection')
+    def deselect():
+        from .db import save_setting
+        with service.db.transaction(True) as connection:
+            save_setting(connection,'active',None)
+        return {'active':None}
+
+    @protected.put('/pricing/{id}')
+    def put_price(id: str,body: Price,model: Annotated[str,Query(min_length=1,max_length=250)]):
+        return json_data(service.set_price(id,model,body.model_dump(mode='json')))
+
+    @protected.get('/pricing')
+    def get_price(offset: Offset=0,limit: Limit=50):
+        with service.db.transaction() as connection:
+            return [decode(row[0]) for row in connection.execute('SELECT value FROM pricing ORDER BY provider_id,model LIMIT ? OFFSET ?',(limit,offset))]
+
+    @protected.get('/scopes')
+    def scopes(offset: Offset=0,limit: Limit=50):
+        with service.db.transaction() as connection:
+            return [{'id':row['id'],'kind':row['kind'],'pair_ids':decode(row['pairs'])} for row in connection.execute('SELECT * FROM scopes ORDER BY id LIMIT ? OFFSET ?',(limit,offset))]
+
+    @protected.get('/scopes/{id}/preflight')
+    def preflight(id: str,acknowledge_unmatched: bool=False,offset: Offset=0,limit: Annotated[int,Query(ge=1,le=20)]=20):
+        return json_data(service.preflight(id,acknowledge_unmatched,offset,limit))
+
+    @protected.post('/jobs',status_code=202)
+    def admit(body: Admission,actor: Annotated[str,Depends(owner)]):
+        ids = service.admit(body.scope_id,actor=actor,approved=body.approved,allow_paid=body.allow_paid,reprocess=body.reprocess,acknowledge_unmatched=body.acknowledge_unmatched)
+        manager.wake.set()
+        return {'job_ids':ids}
+
+    @protected.get('/jobs',response_model=list[JobView])
+    def list_jobs(offset: Offset=0,limit: Limit=50):
+        return manager.list(offset,limit)
+
+    @protected.get('/jobs/{id}',response_model=JobView)
+    def job(id: str):
+        return manager.get(id)
+
+    @protected.get('/jobs/{id}/progress')
+    def progress(id: str,request: Request):
+        item=manager.get(id)
+        result={key:item[key] for key in ('id','state','error','command','updated','progress')}
+        tag='"'+sha256(encode(result).encode('utf8')).hexdigest()+'"'
+        if request.headers.get('if-none-match')==tag:
+            return Response(status_code=304,headers={'ETag':tag})
+        return JSONResponse(result,headers={'ETag':tag})
+
+    @protected.post('/jobs/{id}/{action}',response_model=JobView)
+    def job_action(id: str,action: Literal['cancel','pause','resume','retry'],body: Action,actor: Annotated[str,Depends(owner)]):
+        return manager.action(id,action,actor=actor,approved=body.approved,allow_uncertain=body.allow_uncertain,refresh_budget=body.refresh_budget,refresh_pricing=body.refresh_pricing,max_requests=body.max_requests)
+
+    @protected.get('/history',response_model=list[JobView])
+    def history(offset: Offset=0,limit: Limit=50):
+        return manager.list(offset,limit,history=True)
+
+    @protected.get('/usage',response_model=UsageView)
+    def usage(period: Literal['all','day','month']='all',job_id: str | None=None):
+        stamp = now()
+        since = stamp[:10] if period=='day' else stamp[:7] if period=='month' else None
+        result = service.ledger.details(job_id,since)
+        if not job_id:
+            result['completed_item_averages'] = service.ledger.completed_averages(since)
+        return json_data(result)
+
+    @protected.get('/usage/records')
+    def usage_records(offset: Offset=0,limit: Limit=50):
+        with service.db.transaction() as connection:
+            return [{'reservation':decode(r['reservation']),'record':decode(r['record']) if r['record'] else None,'uncertain':bool(r['uncertain'])}
+                     for r in connection.execute('SELECT * FROM usage ORDER BY timestamp DESC,id LIMIT ? OFFSET ?',(limit,offset))]
+
+    @protected.put('/usage/records/{id}/billing')
+    def reconcile_billing(id: str,body: BillingEvidence):
+        return json_data(service.ledger.reconcile_billing(id,Money(body.amount,body.currency),body.source))
+
+    @protected.get('/cache')
+    def cache():
+        return service.ledger.cache_stats()
+
+    @protected.delete('/cache')
+    def cleanup_cache():
+        return manager.cache_cleanup()
+
+    app.include_router(public)
+    app.include_router(protected)
+    return app
