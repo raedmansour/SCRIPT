@@ -28,6 +28,7 @@ class Preferences(StrictModel):
 class Mode(StrictModel):
     mode: Literal['manual','automatic']
     allow_paid: bool = False
+    acknowledge_unlimited: bool = False
 
 
 class Budget(StrictModel):
@@ -129,6 +130,7 @@ class AuthorizationView(StrictModel):
     pricing: dict | None = None
     scope: ScopeView | None = None
     max_requests: int | None = None
+    recovery: dict | None = None
 
 
 class OptionsView(StrictModel):
@@ -205,6 +207,9 @@ class JobView(StrictModel):
     created: str
     updated: str
     command: str | None
+    priority: int = 0
+    retry_at: str | None = None
+    retry_count: int = 0
     provider_id: str
     model: str
     scope: ScopeView

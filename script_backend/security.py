@@ -36,6 +36,8 @@ class Config:
     allowed_endpoints: tuple[str, ...] = ()
     inference_enabled: bool = False
     integration_endpoints: tuple[str, ...] = ()
+    sonarr_webhook_token: str | None = None
+    radarr_webhook_token: str | None = None
 
     def __post_init__(self):
         Fernet(self.encryption_key.encode('ascii'))
@@ -43,6 +45,11 @@ class Config:
             raise ValueError('Owner token must contain at least 32 ASCII characters')
         if self.encryption_key == self.owner_token:
             raise ValueError('Owner token and vault key must be independent')
+        for token in (self.sonarr_webhook_token,self.radarr_webhook_token):
+            if token is not None and (not 32<=len(token)<=256 or not token.isascii() or token in (self.owner_token,self.encryption_key)):
+                raise ValueError('Webhook token must be an independent high-entropy secret')
+        if self.sonarr_webhook_token and self.sonarr_webhook_token==self.radarr_webhook_token:
+            raise ValueError('Webhook tokens must be independent')
 
     @classmethod
     def from_env(cls):
@@ -56,7 +63,8 @@ class Config:
                    roots('SCRIPT_INPUT_ROOTS'), roots('SCRIPT_OUTPUT_ROOTS'),
                    tuple(x.rstrip('/') for x in os.environ.get('SCRIPT_ALLOWED_ENDPOINTS', '').split(',') if x),
                    os.environ.get('SCRIPT_ALLOW_INFERENCE') == '1',
-                   tuple(x.rstrip('/') for x in os.environ.get('SCRIPT_INTEGRATION_ENDPOINTS','').split(',') if x))
+                   tuple(x.rstrip('/') for x in os.environ.get('SCRIPT_INTEGRATION_ENDPOINTS','').split(',') if x),
+                   secret_setting('SCRIPT_SONARR_WEBHOOK_TOKEN'),secret_setting('SCRIPT_RADARR_WEBHOOK_TOKEN'))
 
 
 class Vault:

@@ -81,31 +81,37 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
     manager = JobManager(service)
     from .catalog import Catalog
     from .catalog_api import attach
+    from .automation import Automation
+    from .automation_api import attach as attach_automation
     catalog = Catalog(service,integration_transport_factory)
+    automation = Automation(service,catalog,manager)
 
     @asynccontextmanager
     async def lifespan(app):
         manager.start(background=background)
-        with service.db.transaction(True) as connection:
-            connection.execute("UPDATE integrations SET status='error',error='synchronization_interrupted' WHERE status='synchronizing'")
-        app.state.ready = True
         try:
+            with service.db.transaction(True) as connection:
+                connection.execute("UPDATE integrations SET status='error',error='synchronization_interrupted' WHERE status='synchronizing'")
+            automation.start(background=background)
+            app.state.ready = True
             yield
         finally:
             app.state.ready = False
+            automation.close()
             manager.close()
 
     app = FastAPI(title='SCRIPT Backend',version='1.0.0',lifespan=lifespan,
                   responses={code:{'model':ErrorEnvelope} for code in (400,401,403,404,409,413,422,500,503)})
     app.add_middleware(BodyLimit)
     app.state.service,app.state.manager = service,manager
+    app.state.automation,app.state.catalog = automation,catalog
     app.state.ready = False
 
     @app.exception_handler(EngineError)
     async def engine_error(request,exc):
         code = str(exc.code)
         status = 401 if code=='authentication_required' else 403 if code=='unauthorized' else 404 if code=='not_found' else 409 if code in (
-            'duplicate','invalid_transition','uncertain_charge_authorization','cache_in_use','missing_prerequisites','source_changed','budget','provider_unavailable','publication_unverified') else 400
+            'duplicate','invalid_transition','uncertain_charge_authorization','cache_in_use','missing_prerequisites','source_changed','budget','provider_unavailable','publication_unverified','idempotency_conflict','retry_existing_job','mode_request_superseded') else 400
         return problem(code,status)
 
     @app.exception_handler(RequestValidationError)
@@ -182,8 +188,7 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
 
     @protected.put('/processing-mode')
     def mode(body: Mode):
-        service.mode(body.mode,body.allow_paid)
-        return service.settings()
+        return automation.mode(body.mode,body.allow_paid,body.acknowledge_unlimited)
 
     @protected.put('/budget')
     def set_budget(body: Budget):
@@ -265,7 +270,7 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
     @protected.get('/jobs/{id}/progress')
     def progress(id: str,request: Request):
         item=manager.get(id)
-        result={key:item[key] for key in ('id','state','error','command','updated','progress')}
+        result={key:item[key] for key in ('id','state','error','command','updated','progress','priority','retry_at','retry_count')}
         tag='"'+sha256(encode(result).encode('utf8')).hexdigest()+'"'
         if request.headers.get('if-none-match')==tag:
             return Response(status_code=304,headers={'ETag':tag})
@@ -306,7 +311,8 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
     def cleanup_cache():
         return manager.cache_cleanup()
 
+    attach(protected,catalog,automation)
+    attach_automation(protected,public,automation,owner,manager)
     app.include_router(public)
-    attach(protected,catalog)
     app.include_router(protected)
     return app

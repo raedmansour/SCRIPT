@@ -1,0 +1,51 @@
+"""Shared automation authorization checks at admission, claim and dispatch."""
+from .db import setting, decode
+from script_engine.storage import fingerprint
+
+OPTION_KEYS=('suffix','timing','review','max_requests','batch_size','context_cues')
+
+
+def execution_options(prefs):
+    return {key:prefs[key] for key in OPTION_KEYS}
+
+
+def current_price(connection, provider_id, model):
+    row=connection.execute('SELECT value FROM pricing WHERE provider_id=? AND model=?',(provider_id,model)).fetchone()
+    return decode(row[0]) if row else None
+
+
+def policy_valid(connection, authorization=None):
+    prefs=setting(connection,'preferences')
+    policy=setting(connection,'automatic')
+    active=setting(connection,'active')
+    if prefs['mode']!='automatic' or not policy or not active:
+        return False
+    if active!={'provider_id':policy['provider_id'],'model':policy['model']}:
+        return False
+    provider=connection.execute('SELECT config,enabled FROM providers WHERE id=?',(active['provider_id'],)).fetchone()
+    if not provider or not provider['enabled']:
+        return False
+    config=decode(provider['config'])
+    if config['kind'] not in ('ollama','openai-compatible') and (not config.get('credential_ref') or not connection.execute('SELECT 1 FROM credentials WHERE id=?',(config['credential_ref'],)).fetchone()):
+        return False
+    if policy.get('snapshot')!=fingerprint(config):
+        return False
+    if policy.get('budget')!=setting(connection,'budget') or policy.get('options')!=execution_options(prefs):
+        return False
+    if 'pricing' not in policy or policy['pricing']!=current_price(connection,active['provider_id'],active['model']):
+        return False
+    if config['metered']:
+        if not policy.get('allow_paid') or not policy['pricing']:
+            return False
+        if not policy.get('acknowledge_unlimited') and policy['budget']['job'] is None and policy['budget']['monthly'] is None:
+            return False
+    if authorization and (authorization['mode']!='automatic' or authorization.get('policy_enabled_at')!=policy['enabled_at']):
+        return False
+    return True
+
+
+def is_dispatchable(connection,row):
+    if row['command']:
+        return False
+    auth=decode(row['authorization'])
+    return auth['mode']!='automatic' or policy_valid(connection,auth)

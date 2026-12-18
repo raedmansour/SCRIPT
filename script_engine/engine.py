@@ -84,6 +84,12 @@ class SubtitleEngine:
                 else:
                     reservation=reserve_batch(batch_key,job.id,config.id,config.model,estimated,job.pricing,job.budget,metered=config.metered)
                 if cancellation.cancelled:self.ledger.release_unsent(reservation);cancellation.check()
+                confirm=getattr(self.ledger,'confirm_dispatch',None)
+                if confirm is not None:
+                    try:confirm(reservation)
+                    except BaseException:
+                        self.ledger.release_unsent(reservation)
+                        raise
                 requests+=1;start=monotonic();response=None;error=None
                 try:
                     response=adapter.generate(request,cancellation)
@@ -94,7 +100,7 @@ class SubtitleEngine:
                 entry={'response':json.dumps(result.response,ensure_ascii=False)} if error is None else None
                 durable_settle=getattr(self.ledger,'settle_with_cache',None)
                 if durable_settle is not None:
-                    durable_settle(reservation,batch_key,entry,uncertain=bool(error and error.uncertain_charge),**settlement)
+                    durable_settle(reservation,batch_key,entry,uncertain=bool(error and error.uncertain_charge),retry_after=error.retry_after if error else None,**settlement)
                 else:
                     self.ledger.settle(reservation,**settlement)
                     if entry is not None:self.cache.put(batch_key,entry)

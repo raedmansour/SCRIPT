@@ -27,13 +27,19 @@ class Preview(StrictModel):
     reprocess: bool=False
 
 
-def attach(router,catalog):
+def attach(router,catalog,automation=None):
     @router.get('/integrations')
     def configurations():
         return catalog.configuration()
 
     @router.put('/integrations/{kind}')
     def configure(kind:Kind,body:Integration):
+        if automation is not None:
+            with automation.lock:
+                result=catalog.configure(kind,body.url,body.enabled,[m.model_dump() for m in body.mappings],body.secret.get_secret_value() if body.secret else None,body.remove_credential)
+                automation.discovery.refresh_index()
+                automation.wake.set()
+                return result
         return catalog.configure(kind,body.url,body.enabled,[m.model_dump() for m in body.mappings],body.secret.get_secret_value() if body.secret else None,body.remove_credential)
 
     @router.post('/integrations/{kind}/connection-test')
@@ -42,7 +48,7 @@ def attach(router,catalog):
 
     @router.post('/integrations/{kind}/sync')
     def sync(kind:Kind):
-        return catalog.sync(kind)
+        return automation.integration_sync(kind) if automation else catalog.sync(kind)
 
     @router.get('/library/series')
     def series(offset:int=Query(0,ge=0),limit:int=Query(50,ge=1,le=100)):

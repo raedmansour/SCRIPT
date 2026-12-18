@@ -100,6 +100,28 @@ MIGRATIONS = (
     CREATE TABLE media_links (item_id TEXT NOT NULL REFERENCES media_items(id), file_id TEXT NOT NULL REFERENCES media_files(id), PRIMARY KEY(item_id,file_id));
     CREATE TABLE bazarr_metadata (id TEXT PRIMARY KEY, metadata TEXT NOT NULL);
     """,
+    """
+    INSERT INTO settings VALUES ('automation','{"live_discovery":true,"periodic_enabled":true,"startup_scan":true,"scan_minutes":360,"fallback_seconds":60,"metadata_probe_minutes":15,"stable_seconds":2,"retry_minutes":5,"max_retries":2,"provider_limits":{}}');
+    INSERT INTO settings VALUES ('scheduler','{"status":"idle","last_scan":null,"last_success":null,"next_scan":null,"pending":null,"progress":null,"error":null}');
+    INSERT INTO settings VALUES ('mode_revision','0');
+    ALTER TABLE integrations ADD COLUMN last_full_sync TEXT;
+    UPDATE integrations SET last_full_sync=last_success;
+    CREATE TABLE media_work_sources (work_id TEXT PRIMARY KEY REFERENCES media_works(id), path TEXT, summary TEXT NOT NULL);
+    CREATE TABLE discovery_files (file_id TEXT PRIMARY KEY REFERENCES media_files(id), context TEXT, signature TEXT, state TEXT, epoch TEXT, observed_at TEXT, pending_signature TEXT, pending_at TEXT, pending_origin TEXT, pending_epoch TEXT, pending_evidence TEXT);
+    CREATE TABLE discovery_seen (file_id TEXT NOT NULL, media_identity TEXT NOT NULL, first_ready TEXT NOT NULL, PRIMARY KEY(file_id,media_identity));
+    CREATE TABLE subtitle_choices (file_id TEXT NOT NULL REFERENCES media_files(id), language TEXT NOT NULL, name TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(file_id,language));
+    CREATE TABLE media_notifications (service TEXT NOT NULL, work_id TEXT NOT NULL, received TEXT NOT NULL, due TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, event TEXT NOT NULL, event_key TEXT NOT NULL, done_at TEXT, PRIMARY KEY(service,work_id));
+    CREATE TABLE automation_events (id INTEGER PRIMARY KEY, timestamp TEXT NOT NULL, kind TEXT NOT NULL, reference TEXT, code TEXT, details TEXT);
+    CREATE TABLE admissions (id TEXT PRIMARY KEY, request_hash TEXT NOT NULL, actor TEXT NOT NULL, timestamp TEXT NOT NULL, result TEXT NOT NULL);
+    CREATE TABLE output_suffixes (suffix TEXT PRIMARY KEY);
+    INSERT INTO output_suffixes SELECT lower(json_extract(value,'$.suffix')) FROM settings WHERE name='preferences';
+    INSERT OR IGNORE INTO output_suffixes VALUES ('noir');
+    ALTER TABLE jobs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE jobs ADD COLUMN retry_at TEXT;
+    ALTER TABLE jobs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE provider_cooldowns (provider_id TEXT PRIMARY KEY, until_at TEXT NOT NULL);
+    CREATE INDEX jobs_due ON jobs(state,retry_at,priority,created);
+    """,
 )
 
 

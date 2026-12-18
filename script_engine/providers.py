@@ -142,7 +142,9 @@ def _retry_after(headers):
     except ValueError:
         try:seconds=(parsedate_to_datetime(raw)-datetime.now(timezone.utc)).total_seconds()
         except (ValueError,TypeError,OverflowError):return None
-    return max(0.,min(seconds,86400.)) if seconds==seconds else None
+    # Preserve a valid server deadline. The caller decides whether it can wait
+    # within its configured bounded retry policy.
+    return max(0.,seconds) if seconds==seconds and abs(seconds)!=float('inf') else None
 
 
 def _remote_error(status,body,headers):

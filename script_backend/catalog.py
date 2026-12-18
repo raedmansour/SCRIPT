@@ -6,6 +6,8 @@ from .db import encode, decode, now, setting
 from .service import fail
 from .media_client import Client, endpoint, integration_transport, remote_path, safe_local, map_path
 from .media_subtitles import discover
+from .files import media_signature
+from script_engine.storage import fingerprint
 
 KINDS=('sonarr','radarr','bazarr')
 
@@ -18,6 +20,14 @@ def ident(value):
 
 def media_meta(row):
     return {k:row[k] for k in ('title','year','monitored','tvdbId','tmdbId','imdbId','seriesType','seasonNumber','episodeNumber','absoluteEpisodeNumber','airDateUtc','quality','size','dateAdded','overview') if k in row and isinstance(row[k],(str,int,bool,type(None)))}
+
+
+def work_summary(work):
+    stats=work.get('statistics')
+    stats=stats if isinstance(stats,dict) else {}
+    return fingerprint({'metadata':media_meta(work),'path':work.get('path'),'has_file':work.get('hasFile'),
+                        'movie_file_id':work.get('movieFileId'),'episode_files':stats.get('episodeFileCount'),
+                        'episode_count':stats.get('totalEpisodeCount'),'size':stats.get('sizeOnDisk')})
 
 
 class Catalog:
@@ -34,7 +44,7 @@ class Catalog:
 
     @staticmethod
     def public(row):
-        return {k:row[k] for k in ('kind','url','enabled','status','last_success','error','version')}|{'mappings':decode(row['mappings']),'credential_present':row['secret'] is not None,'progress':decode(row['progress']) if row['progress'] else None}
+        return {k:row[k] for k in ('kind','url','enabled','status','last_success','last_full_sync','error','version')}|{'mappings':decode(row['mappings']),'credential_present':row['secret'] is not None,'progress':decode(row['progress']) if row['progress'] else None}
 
     def configure(self,kind,url,enabled,mappings,secret=None,remove_credential=False):
         if kind not in KINDS:
@@ -60,9 +70,11 @@ class Catalog:
                       (kind,url,int(enabled),encode(mappings),encrypted,'configured' if enabled else 'disabled'))
             if old and old['url']!=url and kind!='bazarr':
                 c.execute('UPDATE media_works SET available=0 WHERE service=?',(kind,))
+            if old and (old['url']!=url or old['mappings']!=encode(mappings)):
+                c.execute('UPDATE integrations SET last_full_sync=NULL WHERE kind=?',(kind,))
             return self.public(c.execute('SELECT * FROM integrations WHERE kind=?',(kind,)).fetchone())
 
-    def client(self,kind):
+    def client(self,kind,cancellation=None):
         with self.db.transaction() as c:
             row=c.execute('SELECT * FROM integrations WHERE kind=?',(kind,)).fetchone()
         if not row or not row['enabled'] or not row['secret']:
@@ -75,7 +87,7 @@ class Catalog:
                 fail('integration_authentication')
         except Exception:
             fail('integration_authentication')
-        return Client(kind,url,raw[len(prefix):],self.transport_factory(url)),decode(row['mappings'])
+        return Client(kind,url,raw[len(prefix):],self.transport_factory(url),cancellation),decode(row['mappings'])
 
     def update(self,kind,status,error=None,version=None,success=False):
         with self.db.transaction(True) as c:
@@ -98,11 +110,13 @@ class Catalog:
                 self.update(kind,'error',str(exc.code))
                 raise
 
-    def sync(self,kind):
+    def sync(self,kind,*,target=None,scan_subtitles=True,cancellation=None):
         if not self.lock.acquire(blocking=False):
             fail('synchronization_busy')
         try:
-            client,mappings=self.client(kind)
+            client,mappings=self.client(kind,cancellation)
+            with self.db.transaction() as c:
+                previous_status=c.execute('SELECT status FROM integrations WHERE kind=?',(kind,)).fetchone()[0]
             self.update(kind,'synchronizing')
             self.progress(kind,0,None)
             version=client.status()
@@ -138,8 +152,14 @@ class Catalog:
                 count=len(rows)
                 self.progress(kind,count,count)
             else:
-                count=self.sync_library(kind,client,mappings)
+                count=self.sync_library(kind,client,mappings,target=target,scan_subtitles=scan_subtitles)
+                if previous_status in ('error','configured','disabled','connected'):
+                    with self.db.transaction(True) as c:
+                        c.execute('UPDATE discovery_files SET context=NULL WHERE file_id IN (SELECT f.id FROM media_files f JOIN media_works w ON w.id=f.work_id WHERE w.service=?)',(kind,))
             self.update(kind,'synchronized',version=version,success=True)
+            if target is None:
+                with self.db.transaction(True) as c:
+                    c.execute('UPDATE integrations SET last_full_sync=last_success WHERE kind=?',(kind,))
             return {'kind':kind,'status':'synchronized','items':count}
         except EngineError as exc:
             self.update(kind,'error',str(exc.code))
@@ -150,15 +170,60 @@ class Catalog:
         finally:
             self.lock.release()
 
-    def sync_library(self,kind,client,mappings):
-        works=client.rows('/api/v3/series' if kind=='sonarr' else '/api/v3/movie')
-        new_works={}; items={}; files={}; links=set(); directories={}
+    def discovery_options(self,connection):
+        suffix=setting(connection,'preferences')['suffix']
+        receipts={}
+        for row in connection.execute('SELECT receipt,snapshot FROM jobs WHERE receipt IS NOT NULL'):
+            r=decode(row['receipt']); pair=decode(row['snapshot'])['pair']
+            receipts[r['path']]={**r,'hashes':[pair['arabic_hash'],pair['english_hash']]}
+        choices={}
+        for row in connection.execute('SELECT * FROM subtitle_choices'):
+            choices.setdefault(row['file_id'],{})[row['language']]={'name':row['name'],'digest':row['digest']}
+        suffixes=[r[0] for r in connection.execute('SELECT suffix FROM output_suffixes')]
+        return suffix,receipts,choices,suffixes
+
+    def probe(self,kind,cancellation=None):
+        """One collection request, then refresh only changed work IDs."""
+        if kind not in ('sonarr','radarr'):
+            fail('configuration')
+        if not self.lock.acquire(blocking=False):
+            fail('synchronization_busy')
+        try:
+            client,_=self.client(kind,cancellation)
+            works=client.rows('/api/v3/series' if kind=='sonarr' else '/api/v3/movie')
+            current={}
+            for work in works:
+                id=ident(work.get('id'))
+                if id in current:fail('integration_duplicate_identity')
+                current[id]=work_summary(work)
+            with self.db.transaction() as c:
+                previous={r['id'].split(':')[1]:r['summary'] for r in c.execute('SELECT w.id,s.summary FROM media_works w LEFT JOIN media_work_sources s ON s.work_id=w.id WHERE w.service=? AND w.available=1',(kind,))}
+            return sorted(int(id) for id in current.keys()|previous.keys() if current.get(id)!=previous.get(id) or id not in current or id not in previous)
+        finally:
+            self.lock.release()
+
+    def inspect_local(self,file_id,local,entries,options):
+        suffix,receipts,choices,suffixes=options
+        state,pair,subtitles=discover(local,self.config.input_roots,suffix,receipts,entries,choices=choices.get(file_id),known_suffixes=suffixes)
+        if pair:
+            pair['media_signature']=media_signature(local)
+            pair['id']=fingerprint({'file_id':file_id,'pair':pair['id'],'media':pair['media_signature']})
+        return state,pair,subtitles
+
+    def sync_library(self,kind,client,mappings,*,target=None,scan_subtitles=True):
+        path='/api/v3/series' if kind=='sonarr' else '/api/v3/movie'
+        if target is None:
+            works=client.rows(path)
+        else:
+            ident(target)
+            work=client.get(path+'/'+str(target),missing_ok=True)
+            if work is not None and (not isinstance(work,dict) or work.get('id')!=target):
+                fail('integration_identity_mismatch')
+            works=[work] if work else []
+        new_works={}; items={}; files={}; links=set(); directories={}; sources={}
         with self.db.transaction() as c:
-            suffix=setting(c,'preferences')['suffix']
-            receipts={}
-            for row in c.execute('SELECT receipt,snapshot FROM jobs WHERE receipt IS NOT NULL'):
-                r=decode(row['receipt']); pair=decode(row['snapshot'])['pair']
-                receipts[r['path']]={**r,'hashes':[pair['arabic_hash'],pair['english_hash']]}
+            options=self.discovery_options(c)
+            previous_files={r['id']:dict(r) for r in c.execute('SELECT f.* FROM media_files f JOIN media_works w ON f.work_id=w.id WHERE w.service=?',(kind,))}
         self.progress(kind,0,len(works))
         for completed,work in enumerate(works,1):
             external=ident(work.get('id'))
@@ -166,6 +231,7 @@ class Catalog:
             if work_id in new_works:
                 fail('integration_duplicate_identity')
             new_works[work_id]=media_meta(work)
+            sources[work_id]=(work.get('path') if isinstance(work.get('path'),str) else None,work_summary(work))
             if kind=='sonarr':
                 episodes=client.rows('/api/v3/episode',{'seriesId':external})
                 media_files=client.rows('/api/v3/episodefile',{'seriesId':external})
@@ -186,17 +252,20 @@ class Catalog:
                 state='media-unavailable'; pair=None; subtitles=[]
                 try:
                     local=map_path(raw,mappings,self.config.input_roots)
-                    if local.parent not in directories:
+                    if not scan_subtitles:
+                        previous=previous_files.get(file_id)
+                        if previous and previous['path']==raw and previous['work_id']==work_id and previous['available']:
+                            state,pair,subtitles=previous['state'],decode(previous['pair']),decode(previous['subtitles'])
+                        else:
+                            state='pending-discovery'
+                    elif local.parent not in directories:
                         from itertools import islice
                         entries=list(islice(local.parent.iterdir(),10001))
                         if len(entries)>10000:
                             fail('directory_entry_limit')
                         directories[local.parent]=entries
-                    state,pair,subtitles=discover(local,self.config.input_roots,suffix,receipts,directories[local.parent])
-                    if pair:
-                        from script_engine.storage import fingerprint
-                        info=local.stat()
-                        pair['id']=fingerprint({'file_id':file_id,'pair':pair['id'],'size':info.st_size,'mtime':info.st_mtime_ns,'inode':info.st_ino})
+                    if scan_subtitles:
+                        state,pair,subtitles=self.inspect_local(file_id,local,directories[local.parent],options)
                 except EngineError as exc:
                     state=str(exc.code).replace('_','-')
                 except OSError:
@@ -219,16 +288,20 @@ class Catalog:
                     links.add((item_id,next(iter(by_file.values()))))
             self.progress(kind,completed,len(works))
         with self.db.transaction(True) as c:
+            scope=f'{kind}:{target}' if target is not None else None
             for table,current,query in (
                 ('media_works',new_works,'SELECT id FROM media_works WHERE service=? AND available=1'),
                 ('media_items',items,'SELECT id FROM media_items WHERE work_id IN (SELECT id FROM media_works WHERE service=?) AND available=1'),
                 ('media_files',files,'SELECT id FROM media_files WHERE work_id IN (SELECT id FROM media_works WHERE service=?) AND available=1')):
-                missing={r[0] for r in c.execute(query,(kind,))}-current.keys()
+                if scope:
+                    query+=' AND '+('id' if table=='media_works' else 'work_id')+'=?'
+                missing={r[0] for r in c.execute(query,(kind,scope) if scope else (kind,))}-current.keys()
                 c.executemany(f'UPDATE {table} SET available=0 WHERE id=?',((id,) for id in missing))
             c.executemany('INSERT INTO media_works VALUES (?,?,?,1) ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,available=1 WHERE media_works.metadata<>excluded.metadata OR media_works.available=0',((k,kind,encode(v)) for k,v in new_works.items()))
+            c.executemany('INSERT INTO media_work_sources VALUES (?,?,?) ON CONFLICT(work_id) DO UPDATE SET path=excluded.path,summary=excluded.summary WHERE media_work_sources.path IS NOT excluded.path OR media_work_sources.summary<>excluded.summary',((k,*v) for k,v in sources.items()))
             c.executemany('INSERT INTO media_items VALUES (?,?,?,?,1) ON CONFLICT(id) DO UPDATE SET work_id=excluded.work_id,season=excluded.season,metadata=excluded.metadata,available=1 WHERE media_items.metadata<>excluded.metadata OR media_items.work_id<>excluded.work_id OR media_items.season IS NOT excluded.season OR media_items.available=0',((k,w,s,encode(m)) for k,(w,s,m) in items.items()))
             c.executemany('INSERT INTO media_files VALUES (?,?,?,?,?,?,?,1) ON CONFLICT(id) DO UPDATE SET work_id=excluded.work_id,path=excluded.path,metadata=excluded.metadata,state=excluded.state,pair=excluded.pair,subtitles=excluded.subtitles,available=1 WHERE media_files.work_id<>excluded.work_id OR media_files.path<>excluded.path OR media_files.metadata<>excluded.metadata OR media_files.state<>excluded.state OR media_files.pair<>excluded.pair OR media_files.subtitles<>excluded.subtitles OR media_files.available=0',((k,w,p,encode(m),state,encode(pair),encode(sub)) for k,(w,p,m,state,pair,sub) in files.items()))
-            old_links={tuple(r) for r in c.execute('SELECT item_id,file_id FROM media_links WHERE item_id IN (SELECT id FROM media_items WHERE work_id IN (SELECT id FROM media_works WHERE service=?))',(kind,))}
+            old_links={tuple(r) for r in c.execute('SELECT item_id,file_id FROM media_links WHERE item_id IN (SELECT id FROM media_items WHERE work_id IN (SELECT id FROM media_works WHERE service=?'+(' AND id=?' if scope else '')+'))',(kind,scope) if scope else (kind,))}
             c.executemany('DELETE FROM media_links WHERE item_id=? AND file_id=?',old_links-links)
             c.executemany('INSERT INTO media_links VALUES (?,?)',links-old_links)
         return len(items)
@@ -242,7 +315,7 @@ class Catalog:
             return [{'season':r[0],'items':r[1]} for r in c.execute('SELECT season,count(*) FROM media_items WHERE work_id=? AND available=1 AND season IS NOT NULL GROUP BY season ORDER BY season',(work,))]
 
     def item_view(self,c,row):
-        files=[{'id':r['id'],'state':r['state'],'metadata':decode(r['metadata']),'pair':decode(r['pair']),'subtitles':decode(r['subtitles'])} for r in c.execute('SELECT f.* FROM media_files f JOIN media_links l ON l.file_id=f.id WHERE l.item_id=? AND f.available=1 ORDER BY f.id',(row['id'],))]
+        files=[{'id':r['id'],'state':r['state'],'metadata':decode(r['metadata']),'pair':decode(r['pair']),'subtitles':decode(r['subtitles']),'choices':{choice['language']:{'name':choice['name'],'digest':choice['digest']} for choice in c.execute('SELECT * FROM subtitle_choices WHERE file_id=?',(r['id'],))}} for r in c.execute('SELECT f.* FROM media_files f JOIN media_links l ON l.file_id=f.id WHERE l.item_id=? AND f.available=1 ORDER BY f.id',(row['id'],))]
         work=c.execute('SELECT available FROM media_works WHERE id=?',(row['work_id'],)).fetchone()
         available=bool(row['available'] and work[0])
         state='media-unavailable' if not available or not files else 'ambiguous' if len(files)>1 else files[0]['state']

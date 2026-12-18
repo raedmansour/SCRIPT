@@ -81,7 +81,7 @@ def safe_local(path, roots, *, directory=False):
         fail('media_unavailable')
 
 
-def map_path(value, mappings, roots):
+def mapped_candidate(value,mappings):
     path=remote_path(value)
     matches=[]
     for mapping in mappings:
@@ -91,28 +91,36 @@ def map_path(value, mappings, roots):
     if not matches:
         fail('path_mapping_required')
     _,prefix,dest=max(matches,key=lambda m:m[0])
-    return safe_local(Path(dest).joinpath(*path.relative_to(prefix).parts),roots)
+    return Path(dest).joinpath(*path.relative_to(prefix).parts)
+
+
+def map_path(value, mappings, roots):
+    return safe_local(mapped_candidate(value,mappings),roots)
 
 
 class Client:
-    def __init__(self,kind,url,key,transport):
+    def __init__(self,kind,url,key,transport,cancellation=None):
         self.kind,self.url,self.key,self.transport=kind,url,key,transport
         self.requests=0
+        self.cancellation=cancellation or Cancellation()
 
-    def get(self,path,params=None):
+    def get(self,path,params=None,*,missing_ok=False):
         url=self.url+path+('?' + urlencode(params,doseq=True) if params else '')
         for attempt in range(2):
+            self.cancellation.check()
             self.requests+=1
             if self.requests>10000:
                 fail('integration_request_limit')
             try:
-                response=self.transport.send(HttpRequest('GET',url,{'X-Api-Key':self.key,'Accept':'application/json'},timeout=15),Cancellation())
+                response=self.transport.send(HttpRequest('GET',url,{'X-Api-Key':self.key,'Accept':'application/json'},timeout=15),self.cancellation)
             except EngineError as exc:
                 if attempt==0 and str(exc.code) in ('timeout','connection'):
                     continue
                 raise
             if response.status in (401,403):
                 fail('integration_authentication')
+            if response.status==404 and missing_ok:
+                return None
             if response.status in (502,503,504) and attempt==0:
                 continue
             if response.status!=200:

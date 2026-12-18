@@ -17,6 +17,7 @@ from .db import Database, decode, encode, now, setting, save_setting
 from .files import checked_path, file_hash, verify_pair, publication_unresolved
 from .ledger import DurableLedger, budget, pricing
 from .security import Vault, Sessions, validate_endpoint, guarded_transport
+from .automation_policy import execution_options, current_price, policy_valid
 
 
 def fail(code=ErrorCode.CONFIGURATION):
@@ -29,14 +30,21 @@ def provider_config(data):
 
 def transition(connection, job_id, state, code=None, *, command=None, owner=None, receipt=None):
     stamp = now()
-    connection.execute('UPDATE jobs SET state=?,error=?,command=?,owner=?,updated=?,receipt=coalesce(?,receipt) WHERE id=?',
+    connection.execute('UPDATE jobs SET state=?,error=?,command=?,owner=?,updated=?,receipt=coalesce(?,receipt),retry_at=NULL WHERE id=?',
                        (state, code, command, owner, stamp, encode(receipt) if receipt else None, job_id))
     connection.execute('INSERT INTO job_events(job_id,state,code,timestamp) VALUES (?,?,?,?)', (job_id, state, code, stamp))
 
 
 def record_authorization(connection, job_id, auth, snapshot):
-    evidence = {**auth,'budget':snapshot['budget'],'scope':snapshot['scope'],'pricing':snapshot['pricing'],'max_requests':snapshot['options']['max_requests']}
+    evidence = {**auth,'budget':snapshot['budget'],'scope':snapshot['scope'],'pricing':snapshot['pricing'],'max_requests':snapshot['options']['max_requests'],'recovery':snapshot.get('recovery')}
     connection.execute('INSERT INTO authorizations(job_id,evidence,timestamp) VALUES (?,?,?)',(job_id,encode(evidence),now()))
+
+
+def plan_estimates(arabic,english,options,acknowledge_unmatched=False):
+    ar,en=read_srt(arabic),read_srt(english)
+    plan=prepare(ar,en,analyze(ar,en,PairEvidence(True)),options,acknowledge_unmatched=acknowledge_unmatched)
+    work=batches(plan,options)
+    return [Tokens(input=estimate_input(batch.request),output=batch.request.max_output_tokens) for batch in work]
 
 
 class Service:
@@ -77,28 +85,53 @@ class Service:
         with self.db.transaction(True) as connection:
             old = setting(connection, 'preferences')
             save_setting(connection, 'preferences', {**data, 'mode': old['mode']})
+            connection.execute('INSERT OR IGNORE INTO output_suffixes VALUES (?)',(data['suffix'].lower(),))
 
-    def mode(self, mode, allow_paid=False):
+    def mode(self, mode, allow_paid=False, acknowledge_unlimited=False, *, expected_revision=None):
         if mode not in ('manual','automatic'):
             fail()
         with self.db.transaction(True) as connection:
+            revision=setting(connection,'mode_revision')
+            if expected_revision is not None and revision!=expected_revision:
+                fail('mode_request_superseded')
+            if expected_revision is None:
+                save_setting(connection,'mode_revision',revision+1)
             prefs = setting(connection, 'preferences')
             prefs['mode'] = mode
             save_setting(connection, 'preferences', prefs)
             if mode == 'automatic':
-                active = setting(connection, 'active')
-                if not active:
-                    fail()
-                provider = self.get_provider(connection, active['provider_id'], enabled=True)
-                if provider.metered and not allow_paid:
-                    fail(ErrorCode.UNAUTHORIZED)
-                save_setting(connection,'automatic', {'enabled_at':now(), 'provider_id':provider.id, 'model':active['model'],
-                            'allow_paid':allow_paid, 'budget':setting(connection,'budget'), 'snapshot':fingerprint(asdict(provider))})
+                save_setting(connection,'automatic',self.automatic_configuration(connection,allow_paid,acknowledge_unlimited))
             else:
                 save_setting(connection, 'automatic', None)
-                for row in connection.execute("SELECT id,authorization FROM jobs WHERE state='queued'").fetchall():
-                    if decode(row['authorization'])['mode'] == 'automatic':
-                        transition(connection, row['id'], 'awaiting-authorization', 'mode_changed')
+            # Changing the policy epoch invalidates undispatched automatic work.
+            for row in connection.execute("SELECT id,state,authorization,command FROM jobs WHERE state IN ('queued','preparing','processing')").fetchall():
+                if decode(row['authorization'])['mode'] == 'automatic':
+                    if row['state']=='queued':
+                        transition(connection,row['id'],'awaiting-authorization','mode_changed')
+                    elif not row['command']:
+                        connection.execute("UPDATE jobs SET command='hold',updated=? WHERE id=?",(now(),row['id']))
+
+    def automatic_configuration(self,connection,allow_paid,acknowledge_unlimited):
+        active=setting(connection,'active')
+        if not active or not self.config.inference_enabled:
+            fail('missing_prerequisites')
+        provider=self.get_provider(connection,active['provider_id'],enabled=True)
+        if provider.kind not in (ProviderKind.OLLAMA,ProviderKind.CUSTOM) and not provider.credential_ref:
+            fail('missing_prerequisites')
+        if provider.credential_ref and not connection.execute('SELECT 1 FROM credentials WHERE id=?',(provider.credential_ref,)).fetchone():
+            fail('missing_prerequisites')
+        if provider.metered and not allow_paid:
+            fail(ErrorCode.UNAUTHORIZED)
+        price=current_price(connection,provider.id,active['model'])
+        limits=setting(connection,'budget')
+        if provider.metered and not price:
+            fail('automatic_pricing_required')
+        if provider.metered and (limits['job'] is not None or limits['monthly'] is not None) and price['currency']!=limits['currency']:
+            fail('automatic_pricing_currency')
+        if provider.metered and limits['job'] is None and limits['monthly'] is None and not acknowledge_unlimited:
+            fail('unlimited_spending_acknowledgement')
+        return {'enabled_at':now(),'provider_id':provider.id,'model':active['model'],'allow_paid':allow_paid,
+                'acknowledge_unlimited':acknowledge_unlimited,'budget':limits,'pricing':price,'options':execution_options(setting(connection,'preferences')),'snapshot':fingerprint(asdict(provider))}
 
     def set_budget(self, data):
         validated = budget(data)
@@ -187,67 +220,92 @@ class Service:
             fail()
         pair = {'arabic':str(a),'english':str(e),'output':str(out),'arabic_hash':file_hash(a),'english_hash':file_hash(e),
                 'media_kind':media_kind,'identity_confirmed':True,'newly_eligible':newly_eligible}
-        identity = fingerprint({k:v for k,v in pair.items() if k not in ('newly_eligible','output','media_kind','identity_confirmed')})
         with self.db.transaction(True) as connection:
-            old = connection.execute('SELECT identity FROM pairs WHERE id=?',(id,)).fetchone()
-            if old:
-                if old[0] != identity:
-                    fail('source_changed')
-                return id
-            for row in connection.execute('SELECT receipt FROM jobs WHERE receipt IS NOT NULL'):
-                if Path(decode(row[0])['path']) in (a,e):
-                    fail('generated_subtitle_source')
-            connection.execute('INSERT INTO pairs VALUES (?,?,?,?)',(id,encode(pair),now(),identity))
+            return self.register_pair_data(connection,id,pair)
+
+    def register_pair_data(self,connection,id,pair):
+        verify_pair(self.config,pair)
+        identity = fingerprint({key:pair[key] for key in ('arabic','english','arabic_hash','english_hash')})
+        old = connection.execute('SELECT * FROM pairs WHERE id=?',(id,)).fetchone()
+        if old and old['identity']!=identity:
+            fail('source_changed')
+        old = old or connection.execute('SELECT * FROM pairs WHERE identity=?',(identity,)).fetchone()
+        for row in connection.execute('SELECT receipt FROM jobs WHERE receipt IS NOT NULL'):
+            if decode(row[0])['path'] in (pair['arabic'],pair['english']):
+                fail('generated_subtitle_source')
+        if old:
+            old_pair=decode(old['data'])
+            if old_pair.get('catalog_file_id') and pair.get('catalog_file_id') and old_pair['catalog_file_id']!=pair['catalog_file_id']:
+                fail(ErrorCode.DUPLICATE)
+            # Preserve first eligibility and reuse the canonical identity. Job snapshots
+            # already authorized are independent of the current catalog association.
+            current={**pair,'newly_eligible':old_pair['newly_eligible']}
+            connection.execute('UPDATE pairs SET data=? WHERE id=?',(encode(current),old['id']))
+            return old['id']
+        connection.execute('INSERT INTO pairs VALUES (?,?,?,?)',(id,encode(pair),now(),identity))
         return id
 
     def register_scope(self, id, kind, pairs):
         """Only trusted integration/administrator-side code may expand media scopes."""
+        with self.db.transaction(True) as connection:
+            self.register_scope_data(connection,id,kind,pairs)
+
+    def register_scope_data(self,connection,id,kind,pairs):
         kind = ScopeKind(kind)
         if not re.fullmatch(r'[A-Za-z0-9_.-]{1,120}',id) or not 1 <= len(pairs) <= 500 or len(set(pairs)) != len(pairs):
             fail()
         if kind in (ScopeKind.EPISODE,ScopeKind.MOVIE) and len(pairs)!=1:
             fail()
-        with self.db.transaction(True) as connection:
-            for pair_id in pairs:
-                row = connection.execute('SELECT data FROM pairs WHERE id=?',(pair_id,)).fetchone()
-                if not row or kind != ScopeKind.COLLECTION and decode(row[0])['media_kind'] != ('movie' if kind==ScopeKind.MOVIE else 'episode'):
-                    fail()
-            connection.execute('INSERT INTO scopes VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,pairs=excluded.pairs',
-                               (id,kind,encode(pairs)))
+        for pair_id in pairs:
+            row = connection.execute('SELECT data FROM pairs WHERE id=?',(pair_id,)).fetchone()
+            if not row or kind != ScopeKind.COLLECTION and decode(row[0])['media_kind'] != ('movie' if kind==ScopeKind.MOVIE else 'episode'):
+                fail()
+        connection.execute('INSERT INTO scopes VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,pairs=excluded.pairs',
+                           (id,kind,encode(pairs)))
 
     def admit(self, scope_id, *, actor, approved, allow_paid=False, reprocess=False, acknowledge_unmatched=False, automatic=False):
+        with self.db.transaction(True) as connection:
+            scope=connection.execute('SELECT pairs FROM scopes WHERE id=?',(scope_id,)).fetchone()
+            if scope:
+                for id in decode(scope[0]):
+                    row=connection.execute('SELECT data FROM pairs WHERE id=?',(id,)).fetchone()
+                    if row and decode(row[0]).get('catalog_file_id'):
+                        fail('catalog_admission_required')
+            result=self.admit_transaction(connection,scope_id,actor=actor,approved=approved,allow_paid=allow_paid,reprocess=reprocess,acknowledge_unmatched=acknowledge_unmatched,automatic=automatic)
+        return [item['job_id'] for item in result['accepted']]
+
+    def admit_transaction(self,connection,scope_id,*,actor,approved,allow_paid=False,reprocess=False,acknowledge_unmatched=False,automatic=False,partial=False):
         if not approved or not self.config.inference_enabled:
             fail(ErrorCode.UNAUTHORIZED)
-        ids = []
-        with self.db.transaction(True) as connection:
-            scope = connection.execute('SELECT * FROM scopes WHERE id=?',(scope_id,)).fetchone()
-            active = setting(connection,'active')
-            prefs = setting(connection,'preferences')
-            if not scope or not active:
-                fail('missing_prerequisites')
-            pair_ids = decode(scope['pairs'])
-            provider = replace(self.get_provider(connection,active['provider_id'],enabled=True),model=active['model'])
-            if provider.metered and not allow_paid:
-                fail(ErrorCode.UNAUTHORIZED)
-            if provider.kind not in (ProviderKind.OLLAMA,ProviderKind.CUSTOM) and not provider.credential_ref:
-                fail('missing_prerequisites')
-            current_budget = setting(connection,'budget')
-            auto = setting(connection,'automatic')
-            if automatic and (prefs['mode']!='automatic' or not auto or auto['provider_id']!=provider.id or auto['model']!=provider.model or auto['snapshot']!=fingerprint(asdict(provider)) or auto['budget']!=current_budget or reprocess or provider.metered and not auto['allow_paid']):
-                fail(ErrorCode.UNAUTHORIZED)
-            price_row = connection.execute('SELECT value FROM pricing WHERE provider_id=? AND model=?',(provider.id,provider.model)).fetchone()
-            scope_data = {'kind':scope['kind'],'reference':scope_id,'pair_ids':pair_ids}
-            for pair_id in pair_ids:
+        scope = connection.execute('SELECT * FROM scopes WHERE id=?',(scope_id,)).fetchone()
+        active = setting(connection,'active')
+        prefs = setting(connection,'preferences')
+        if not scope or not active:
+            fail('missing_prerequisites')
+        provider = replace(self.get_provider(connection,active['provider_id'],enabled=True),model=active['model'])
+        if provider.metered and not allow_paid:
+            fail(ErrorCode.UNAUTHORIZED)
+        if provider.kind not in (ProviderKind.OLLAMA,ProviderKind.CUSTOM) and not provider.credential_ref:
+            fail('missing_prerequisites')
+        current_budget = setting(connection,'budget')
+        auto = setting(connection,'automatic')
+        if automatic and (reprocess or not policy_valid(connection)):
+            fail(ErrorCode.UNAUTHORIZED)
+        price = current_price(connection,provider.id,provider.model)
+        scope_data = {'kind':scope['kind'],'reference':scope_id,'pair_ids':decode(scope['pairs'])}
+        result={'accepted':[],'skipped':[],'blocked':[]}
+        for pair_id in scope_data['pair_ids']:
+            try:
                 item = connection.execute('SELECT * FROM pairs WHERE id=?',(pair_id,)).fetchone()
-                pair = decode(item['data'])
+                pair=decode(item['data'])
                 verify_pair(self.config,pair)
                 if automatic and (not pair['newly_eligible'] or item['eligible_at']<=auto['enabled_at']):
                     fail(ErrorCode.UNAUTHORIZED)
-                existing = connection.execute("SELECT state FROM jobs WHERE identity=? AND state NOT IN ('cancelled','failed')",(item['identity'],)).fetchall()
+                existing = connection.execute("SELECT state,id FROM jobs WHERE identity=? AND state<>'cancelled'",(item['identity'],)).fetchall()
                 if any(r['state']!='completed' or not reprocess for r in existing):
                     fail(ErrorCode.DUPLICATE)
-                if not reprocess and connection.execute("SELECT 1 FROM jobs WHERE identity=? AND state='failed'",(item['identity'],)).fetchone():
-                    fail(ErrorCode.DUPLICATE)
+                if connection.execute("SELECT 1 FROM jobs JOIN usage ON usage.job_id=jobs.id WHERE jobs.identity=? AND jobs.state='cancelled'",(item['identity'],)).fetchone():
+                    fail('retry_existing_job')
                 if connection.execute('SELECT 1 FROM usage JOIN jobs ON jobs.id=usage.job_id WHERE jobs.identity=? AND (usage.uncertain=1 OR usage.record IS NULL)',(item['identity'],)).fetchone():
                     fail('uncertain_charge_authorization')
                 base_output = Path(pair['output']) / output_name(Path(pair['arabic']),prefs['suffix'])
@@ -257,11 +315,26 @@ class Service:
                         fail('publication_unverified')
                 if os.path.lexists(base_output) and not reprocess:
                     fail(ErrorCode.DUPLICATE)
-                if connection.execute("SELECT 1 FROM jobs WHERE output_key=? AND identity<>? AND state NOT IN ('cancelled','failed')",(output_key,item['identity'])).fetchone():
-                    fail(ErrorCode.DUPLICATE)
+                for previous in connection.execute("SELECT state,snapshot FROM jobs WHERE output_key=? AND identity<>? AND state NOT IN ('cancelled','failed')",(output_key,item['identity'])):
+                    previous_pair=decode(previous['snapshot'])['pair']
+                    same_media=pair.get('media_path') and pair.get('media_path')==previous_pair.get('media_path')
+                    if not (reprocess and previous['state']=='completed' and (same_media or pair['arabic']==previous_pair['arabic'])):
+                        fail(ErrorCode.DUPLICATE)
                 job_id = uuid4().hex
-                options = {key:prefs[key] for key in ('suffix','timing','review','max_requests','batch_size','context_cues')}
-                snapshot = {'provider':asdict(provider),'pair':pair,'scope':scope_data,'options':options,'budget':current_budget,'pricing':decode(price_row[0]) if price_row else None,'reprocess':reprocess}
+                if partial:
+                    options=EngineOptions(**{**execution_options(prefs),'timing':TimingStrategy(prefs['timing'])})
+                    estimates=plan_estimates(Path(pair['arabic']),Path(pair['english']),options,acknowledge_unmatched)
+                    if len(estimates)*(2 if options.review else 1)>options.max_requests:
+                        fail(ErrorCode.REQUEST_LIMIT)
+                    limits=budget(current_budget)
+                    if estimates and provider.metered and (limits.job is not None or limits.monthly is not None):
+                        # Admission dry-run uses the first request estimate. No
+                        # spending is committed until the real batch reservation.
+                        ledger=self.ledger.load(connection,'WHERE timestamp>=?',(now()[:7],))
+                        ledger.reserve(job_id,provider.id,provider.model,estimates[0],pricing(price),limits,metered=True)
+                recovery=setting(connection,'automation')
+                snapshot = {'provider':asdict(provider),'pair':pair,'scope':scope_data,'options':execution_options(prefs),'budget':current_budget,'pricing':price,'reprocess':reprocess,
+                            'recovery':{key:recovery[key] for key in ('retry_minutes','max_retries')}}
                 auth = {'actor':actor,'authorized_at':now(),'mode':'automatic' if automatic else 'manual','trigger':'new-eligible' if automatic else 'manual','approved':True,'allow_paid':allow_paid,
                         'allow_reprocess':reprocess,'acknowledge_unmatched':acknowledge_unmatched,'allow_uncertain_retries':False,'provider_id':provider.id,'model':provider.model}
                 if automatic:
@@ -271,8 +344,13 @@ class Service:
                                    (job_id,pair_id,item['identity'],'queued',encode(snapshot),encode(auth),stamp,stamp,output_key))
                 record_authorization(connection,job_id,auth,snapshot)
                 transition(connection,job_id,'queued')
-                ids.append(job_id)
-        return ids
+                result['accepted'].append({'pair_id':pair_id,'job_id':job_id})
+            except EngineError as exc:
+                if not partial:
+                    raise
+                code=str(exc.code)
+                result['skipped' if code=='duplicate' else 'blocked'].append({'pair_id':pair_id,'code':code})
+        return result
 
     def admit_automatic(self, scope_id):
         with self.db.transaction() as connection:
@@ -296,10 +374,8 @@ class Service:
         result = []
         for id,pair in pairs:
             a,e,_ = verify_pair(self.config,pair)
-            ar,en = read_srt(a),read_srt(e)
-            alignment = analyze(ar,en,PairEvidence(True))
-            work = batches(prepare(ar,en,alignment,options,acknowledge_unmatched=acknowledge_unmatched),options)
-            estimated = Tokens(sum(estimate_input(b.request) for b in work),sum(b.request.max_output_tokens for b in work))
+            work=plan_estimates(a,e,options,acknowledge_unmatched)
+            estimated=Tokens(sum(b.input for b in work),sum(b.output for b in work))
             cost = price.reserve_estimate(estimated) if price else None
             result.append({'pair_id':id,'translation_requests':len(work),'estimated_tokens':asdict(estimated),'estimated_cost':asdict(cost) if cost else None,'review_additional_requests':len(work) if options.review else 0})
         return {'provider':active,'items':result,'total':len(pair_ids),'excludes_review_cost_and_retries':True}

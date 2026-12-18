@@ -1,6 +1,6 @@
 """Transactional reservation, usage and encrypted completed-batch storage."""
 from dataclasses import asdict
-from datetime import datetime, date
+from datetime import datetime, date, timedelta, timezone
 from decimal import Decimal
 
 from cryptography.fernet import InvalidToken
@@ -8,6 +8,7 @@ from script_engine.accounting import Money, Tokens, UsageLedger, Reservation, Us
 from script_engine.errors import EngineError, ErrorCode
 from script_engine.storage import fingerprint
 from .db import encode, decode, now, setting
+from .automation_policy import is_dispatchable
 
 
 def money(data):
@@ -62,9 +63,10 @@ class DurableLedger:
 
     def reserve_for_batch(self, batch_key, job_id, provider_id, model, estimated_tokens, price, limits, *, metered):
         with self.db.transaction(True) as connection:
-            job = connection.execute('SELECT state,command FROM jobs WHERE id=?',(job_id,)).fetchone()
-            if not job or job['state']!='processing' or job['command']:
+            job = connection.execute('SELECT state,command,authorization FROM jobs WHERE id=?',(job_id,)).fetchone()
+            if not job or job['state']!='processing' or not is_dispatchable(connection,job):
                 raise EngineError(ErrorCode.CANCELLED,'Job is no longer dispatchable.')
+            self.check_cooldown(connection,provider_id)
             size = connection.execute('SELECT coalesce(sum(length(data)),0) FROM batches').fetchone()[0]
             if size >= 256*1024*1024:
                 raise EngineError(ErrorCode.OUTPUT,'Private batch storage limit reached.')
@@ -78,6 +80,20 @@ class DurableLedger:
                                (result.id, job_id, result.timestamp.isoformat(), encode(asdict(result)),batch_key))
             return result
 
+    @staticmethod
+    def check_cooldown(connection,provider_id):
+        row=connection.execute('SELECT until_at FROM provider_cooldowns WHERE provider_id=?',(provider_id,)).fetchone()
+        if row and row[0]>now():
+            remaining=(datetime.fromisoformat(row[0])-datetime.now(timezone.utc)).total_seconds()
+            raise EngineError(ErrorCode.RATE_LIMIT,'Provider dispatch is temporarily deferred.',retryable=True,retry_after=max(0,remaining))
+
+    def confirm_dispatch(self,reservation):
+        with self.db.transaction(True) as connection:
+            job=connection.execute('SELECT state,command,authorization FROM jobs WHERE id=?',(reservation.job_id,)).fetchone()
+            if not job or job['state']!='processing' or not is_dispatchable(connection,job):
+                raise EngineError(ErrorCode.CANCELLED,'Job is no longer dispatchable.')
+            self.check_cooldown(connection,reservation.provider_id)
+
     def release_unsent(self, reservation):
         with self.db.transaction(True) as connection:
             connection.execute('DELETE FROM usage WHERE id=? AND record IS NULL', (reservation.id,))
@@ -85,13 +101,21 @@ class DurableLedger:
     def settle(self, reservation, **kwargs):
         return self.settle_with_cache(reservation, None, None, uncertain=False, **kwargs)
 
-    def settle_with_cache(self, reservation, key, entry, *, uncertain, **kwargs):
+    def settle_with_cache(self, reservation, key, entry, *, uncertain, retry_after=None, **kwargs):
         with self.db.transaction(True) as connection:
             ledger = self.load(connection, 'WHERE id=?', (reservation.id,))
             batch = connection.execute('SELECT batch_key FROM usage WHERE id=?',(reservation.id,)).fetchone()
             if batch and batch[0] and connection.execute('SELECT 1 FROM usage WHERE job_id=? AND batch_key=? AND id<>?',(reservation.job_id,batch[0],reservation.id)).fetchone():
                 kwargs['retry'] = True
             result = ledger.settle(reservation, **kwargs)
+            if result.error in (ErrorCode.RATE_LIMIT,ErrorCode.UNAVAILABLE):
+                delay=max(1,retry_after if retry_after is not None else setting(connection,'automation')['retry_minutes']*60)
+                # Keep excessively long vendor cooldowns blocked within the
+                # representable datetime range rather than shorten them.
+                start=datetime.now(timezone.utc)
+                representable=(datetime.max.replace(tzinfo=timezone.utc)-start).total_seconds()-1
+                until=(start+timedelta(seconds=min(delay,representable))).isoformat()
+                connection.execute('INSERT INTO provider_cooldowns VALUES (?,?) ON CONFLICT(provider_id) DO UPDATE SET until_at=max(until_at,excluded.until_at)',(reservation.provider_id,until))
             unknown = result.calculated_cost is None and result.provider_reported_cost is None
             connection.execute('UPDATE usage SET record=?,uncertain=? WHERE id=?',
                                (encode(asdict(result)), int(uncertain and unknown), reservation.id))

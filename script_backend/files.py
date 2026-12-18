@@ -32,8 +32,11 @@ def checked_path(path, roots, *, directory=False):
 
 
 def file_hash(path):
-    with path.open('rb') as file:
-        data = file.read(10_000_001)
+    try:
+        with path.open('rb') as file:
+            data = file.read(10_000_001)
+    except OSError:
+        raise EngineError(ErrorCode.INVALID_SUBTITLE,'Subtitle unavailable.') from None
     if len(data) > 10_000_000:
         raise EngineError(ErrorCode.INVALID_SUBTITLE, 'Subtitle exceeds size limit.')
     return sha256(data).hexdigest()
@@ -45,7 +48,17 @@ def verify_pair(config, pair):
     out = checked_path(pair['output'], config.output_roots, directory=True)
     if a == e or file_hash(a) != pair['arabic_hash'] or file_hash(e) != pair['english_hash']:
         raise EngineError(ErrorCode.INCOMPATIBLE, 'Authorized source fingerprints changed.')
+    if pair.get('media_path'):
+        from .media_client import safe_local
+        media=safe_local(Path(pair['media_path']),config.input_roots)
+        if media_signature(media)!=pair.get('media_signature') or a.parent!=media.parent or e.parent!=media.parent:
+            raise EngineError(ErrorCode.INCOMPATIBLE,'Authorized media association changed.')
     return a, e, out
+
+
+def media_signature(path):
+    info=path.stat()
+    return {'device':info.st_dev,'inode':info.st_ino,'size':info.st_size,'mtime_ns':info.st_mtime_ns}
 
 
 class JournaledOutput(OutputDirectory):

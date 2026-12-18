@@ -1,0 +1,586 @@
+"""Offline Stage 04 policy, scheduling, admission and recovery fixtures."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime,timedelta,timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit,parse_qs
+from unittest import TestCase
+from threading import Barrier
+import json
+import time
+
+from cryptography.fernet import Fernet
+from script_backend.security import Config
+from script_backend.service import Service
+from script_backend.jobs import JobManager
+from script_backend.catalog import Catalog
+from script_backend.automation import Automation
+from script_backend.db import setting,now
+from script_engine.errors import EngineError,ErrorCode
+from script_engine.transport import HttpResponse
+from tests.engine.fixtures import FixtureHandler, MockTransport, srt, response
+
+
+class Clock:
+    def __init__(self):
+        self.value=datetime.now(timezone.utc)
+    def __call__(self):
+        return self.value
+    def advance(self,seconds=3):
+        self.value+=timedelta(seconds=seconds)
+
+
+class MediaTransport:
+    def __init__(self):
+        self.calls=[]
+        self.outage=False
+        self.new=False
+        self.series=[{'id':1,'title':'Fixture series','tvdbId':101}]
+        self.episodes=[
+            {'id':10,'seriesId':1,'seasonNumber':1,'episodeNumber':1,'episodeFileId':20},
+            {'id':11,'seriesId':1,'seasonNumber':1,'episodeNumber':2,'episodeFileId':20},
+            {'id':12,'seriesId':1,'seasonNumber':2,'episodeNumber':1,'episodeFileId':21}]
+        self.files=[{'id':20,'seriesId':1,'path':'/media/Show.mkv'},{'id':21,'seriesId':1,'path':'/media/Second.mkv'}]
+    def send(self,request,cancellation):
+        cancellation.check()
+        url=urlsplit(request.url)
+        path=url.path
+        query=parse_qs(url.query)
+        self.calls.append((request.method,path,query))
+        if self.outage:
+            return HttpResponse(503,{},b'{}')
+        if path=='/api/v3/system/status':
+            return response({'version':'4.0'})
+        if path=='/api/system/status':
+            return response({'version':'1.5'})
+        series=self.series+([{'id':2,'title':'New series'}] if self.new else [])
+        if path=='/api/v3/series':
+            return response(series)
+        if path.startswith('/api/v3/series/'):
+            id=int(path.rsplit('/',1)[1])
+            rows=[r for r in series if r['id']==id]
+            return response(rows[0]) if rows else response({},404)
+        if path=='/api/v3/episode':
+            return response(self.episodes if query['seriesId']==['1'] else [{'id':13,'seriesId':2,'seasonNumber':1,'episodeNumber':1,'episodeFileId':22}])
+        if path=='/api/v3/episodefile':
+            return response(self.files if query['seriesId']==['1'] else [{'id':22,'seriesId':2,'path':'/media/New.mkv'}])
+        if path in ('/api/v3/movie','/api/v3/movie/1'):
+            movie={'id':1,'title':'Fixture movie','hasFile':True,'movieFileId':30}
+            return response([movie] if path.endswith('movie') else movie)
+        if path=='/api/v3/moviefile':
+            return response([{'id':30,'movieId':1,'path':'/media/Movie.mkv'}])
+        if path=='/api/episodes':
+            return response({'data':[]})
+        if path=='/api/movies':
+            return response({'data':[],'total':0})
+        raise AssertionError(path)
+
+
+class AutomationTests(TestCase):
+    def setUp(self):
+        self.temp=TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root=Path(self.temp.name)
+        self.media=self.root/'media'; self.media.mkdir()
+        for stem in ('Show','Second','Movie'):
+            (self.media/(stem+'.mkv')).touch()
+        self.clock=Clock()
+        self.transport=MediaTransport()
+        self.ai=MockTransport(FixtureHandler())
+        self.config=Config(self.root/'data',Fernet.generate_key().decode(),'owner-'+'x'*40,(self.media,),(self.media,),(),True,
+                           ('http://sonarr:8989','http://radarr:7878','http://bazarr:6767'),'sonarr-'+'s'*40,'radarr-'+'r'*40)
+        self.service=Service(self.config,transport_factory=lambda _:self.ai)
+        self.manager=JobManager(self.service)
+        self.manager.start(background=False)
+        self.catalog=Catalog(self.service,lambda _:self.transport)
+        self.automation=Automation(self.service,self.catalog,self.manager,self.clock)
+        self.automation.configure({**self.automation.configuration(),'startup_scan':False,'periodic_enabled':False,'stable_seconds':1,'retry_minutes':1})
+        self.automation.start(background=False)
+        self.addCleanup(self.close)
+        for kind,url in zip(('sonarr','radarr','bazarr'),self.config.integration_endpoints):
+            self.catalog.configure(kind,url,True,[{'source':'/media','destination':str(self.media)}],'synthetic-integration-key')
+        self.service.put_provider('fixture',{'kind':'openai','model':'fixture-model','enabled':True})
+        self.service.credential('fixture','synthetic-ai-key')
+        self.service.select('fixture','fixture-model')
+        self.automation.tick()
+
+    def close(self):
+        self.automation.close()
+        self.manager.close()
+
+    def restart(self):
+        self.close()
+        self.service=Service(self.config,transport_factory=lambda _:self.ai)
+        self.manager=JobManager(self.service); self.manager.start(background=False)
+        self.catalog=Catalog(self.service,lambda _:self.transport)
+        self.automation=Automation(self.service,self.catalog,self.manager,self.clock)
+        self.automation.start(background=False)
+        self.automation.tick()
+
+    def add(self,stem,lang,alt=None):
+        path=self.media/(stem+'.'+(alt or lang)+'.srt')
+        text='عبارة عربية تجريبية' if lang=='ar' else 'Synthetic source'
+        starts=(10000,18000,26000,40000,50000,62000)
+        path.write_bytes(srt([(i+1,t,t+3000,f'{text} {i+1}') for i,t in enumerate(starts)]))
+        return path
+
+    def ready(self,stem):
+        return self.add(stem,'ar'),self.add(stem,'en')
+
+    def sync(self):
+        self.clock.advance()
+        self.automation.integration_sync('sonarr')
+        self.automation.integration_sync('radarr')
+
+    def price(self):
+        self.service.set_price('fixture','fixture-model',{'currency':'USD','source':'test only','effective_date':datetime.now(timezone.utc).date().isoformat(),
+            'input_per_million':'1','output_per_million':'1','cached_per_million':'1','cache_write_per_million':'1'})
+
+    def automatic(self):
+        self.price()
+        self.service.set_budget({'currency':'USD','job':'2','monthly':'10'})
+        self.automation.mode('automatic',True)
+
+    def observe(self,id,origin='event'):
+        with self.automation.lock:
+            self.automation.discovery.reconcile([id],origin=origin)
+            self.clock.advance()
+            self.automation.discovery.reconcile([id],origin=origin)
+
+    def state(self,id='sonarr:item:10'):
+        return self.catalog.detail(id)['state']
+
+    def request(self,id,kind='episode',items=None,works=None,season=None,**kwargs):
+        return {'kind':kind,'item_ids':items if items is not None else ([] if works else ['sonarr:item:10']),
+                'work_ids':works or [],'season':season,'reprocess':False,'acknowledge_unmatched':False,'request_id':id,'approved':True,'allow_paid':True,'priority':False,**kwargs}
+
+    def admit(self,request):
+        self.clock.advance()
+        return self.automation.admit(request,'owner')
+
+    def test_manual_arrivals_and_stability(self):
+        self.sync()
+        self.assertEqual(self.state(),'both-missing')
+        self.assertEqual(self.service.settings()['preferences']['mode'],'manual')
+        self.add('Show','ar')
+        self.automation.discovery.reconcile(['sonarr:file:20'],origin='event')
+        self.assertEqual(self.state(),'stabilizing')
+        self.clock.advance()
+        self.automation.discovery.reconcile(['sonarr:file:20'],origin='event')
+        self.assertEqual(self.state(),'english-missing')
+        path=self.media/'Show.en.srt'
+        path.write_text('incomplete',encoding='utf8')
+        self.observe('sonarr:file:20')
+        self.assertEqual(self.state(),'english-missing')
+        self.add('Show','en')
+        self.observe('sonarr:file:20')
+        self.assertEqual(self.state(),'ready')
+        self.assertEqual(self.manager.list(),[])
+        before=len(self.ai.requests)
+        self.automation.discovery.reconcile(['sonarr:file:20'],origin='fallback')
+        self.assertEqual(len(self.ai.requests),before)
+        moved=path.with_name('Show.eng.srt'); path.rename(moved)
+        self.observe('sonarr:file:20')
+        self.assertEqual(self.state(),'ready')
+        moved.unlink()
+        self.observe('sonarr:file:20')
+        self.assertEqual(self.state(),'english-missing')
+
+    def test_automatic_arrival_and_generated_output_loop(self):
+        self.sync()
+        self.automatic()
+        ar=self.add('Show','ar')
+        self.observe('sonarr:file:20')
+        self.assertEqual(self.manager.list(),[])
+        en=self.add('Show','en')
+        originals=(ar.read_bytes(),en.read_bytes())
+        self.observe('sonarr:file:20')
+        jobs=self.manager.list()
+        self.assertEqual(len(jobs),1,jobs)
+        self.assertEqual(jobs[0]['authorization']['mode'],'automatic')
+        self.assertEqual(self.manager.claim(),jobs[0]['id'])
+        self.manager.run(jobs[0]['id'])
+        self.assertEqual(self.manager.get(jobs[0]['id'])['state'],'completed',self.manager.get(jobs[0]['id']))
+        self.assertEqual(originals,(ar.read_bytes(),en.read_bytes()))
+        self.observe('sonarr:file:20')
+        self.assertEqual(self.state(),'already-enhanced')
+        self.assertEqual(len(self.manager.list()),1)
+        self.assertEqual(len(self.ai.requests),1)
+
+    def test_backlog_mode_switch_restart_and_manual_scan(self):
+        self.ready('Show')
+        self.sync()
+        self.automatic()
+        self.assertEqual(self.manager.list(),[])
+        self.ready('Second')
+        self.clock.advance()
+        self.automation.request_scan()
+        self.automation.tick()
+        self.assertEqual(self.catalog.detail('sonarr:item:12')['state'],'ready')
+        self.assertEqual(self.manager.list(),[])
+        self.automation.mode('manual',False)
+        self.ready('Movie')
+        self.observe('radarr:file:30')
+        self.automation.mode('automatic',True)
+        self.restart()
+        self.assertEqual(self.manager.list(),[])
+        result=self.admit(self.request('backlog',kind='series',works=['sonarr:1']))
+        self.assertEqual(len(result['accepted']),2,result)
+        self.assertEqual(result['total'],3)
+
+    def test_trusted_scope_idempotency_and_shared_files(self):
+        self.ready('Show'); self.ready('Second'); self.ready('Movie')
+        self.sync()
+        episode=self.request('episode')
+        preview=self.automation.preview(episode)
+        self.assertEqual(preview['eligible_pairs'],1)
+        result=self.admit(episode)
+        self.assertEqual(len(result['accepted']),1,result)
+        self.assertEqual(self.admit(episode),result)
+        with self.assertRaises(EngineError):
+            self.admit({**episode,'reprocess':True})
+        season=self.admit(self.request('season',kind='season',works=['sonarr:1'],season=1))
+        self.assertEqual(len(season['skipped']),1,season)
+        self.assertEqual(len(season['skipped'][0]['item_ids']),2)
+        series=self.admit(self.request('series',kind='series',works=['sonarr:1']))
+        self.assertEqual(len(series['accepted']),1,series)
+        movie=self.admit(self.request('movie',kind='movie',works=['radarr:1']))
+        self.assertEqual(len(movie['accepted']),1,movie)
+        collection=self.admit(self.request('collection',kind='collection',works=['sonarr:1','radarr:1']))
+        self.assertEqual(len(collection['skipped']),3,collection)
+        self.assertEqual(collection['total'],4)
+        self.assertEqual(len(self.manager.list()),3)
+        with self.assertRaises(EngineError):
+            self.admit(self.request('bad',kind='movie',items=['sonarr:item:10']))
+
+    def test_explicit_candidate_selection_persists_and_invalidates(self):
+        ar,en=self.ready('Show')
+        self.add('Show','ar','ara')
+        self.add('Show','en','english')
+        self.add('Show','en','en.forced')
+        self.sync()
+        self.assertEqual(self.state(),'ambiguous')
+        file=self.catalog.detail('sonarr:item:10')['files'][0]
+        candidates={r['name']:r for r in file['subtitles']}
+        with self.assertRaises(EngineError):
+            self.automation.select(file['id'],'en','Show.en.forced.srt',candidates['Show.en.forced.srt']['digest'])
+        self.automation.select(file['id'],'ar',ar.name,candidates[ar.name]['digest'])
+        self.automation.select(file['id'],'en',en.name,candidates[en.name]['digest'])
+        self.assertEqual(self.state(),'ready')
+        self.restart()
+        self.assertEqual(self.state(),'ready')
+        ar.write_bytes(ar.read_bytes().replace('عبارة'.encode(),'جملة'.encode()))
+        self.observe(file['id'])
+        self.assertEqual(self.state(),'selection-invalid')
+        self.automation.select(file['id'],'ar',None,None)
+        self.assertEqual(self.state(),'ambiguous')
+
+    def test_mode_switch_during_dispatched_batch(self):
+        self.sync()
+        prefs=self.service.settings()['preferences']; prefs.pop('mode'); prefs['batch_size']=2
+        self.service.preferences(prefs)
+        self.automatic()
+        self.ready('Show'); self.observe('sonarr:file:20')
+        id=self.manager.list()[0]['id']
+        handler=FixtureHandler()
+        def switch(request,cancel):
+            self.automation.mode('manual',False)
+            return handler(request,cancel)
+        self.ai.handler=switch
+        self.assertEqual(self.manager.claim(),id)
+        self.manager.run(id)
+        self.assertEqual(self.manager.get(id)['state'],'awaiting-authorization')
+        self.assertEqual(len(self.ai.requests),1)
+        self.assertEqual(self.service.ledger.summary(id).requests,1)
+        self.assertEqual(self.service.ledger.cache_stats()['entries'],1)
+        self.ai.handler=handler
+        self.manager.action(id,'resume',actor='owner',approved=True)
+        self.assertEqual(self.manager.claim(),id)
+        self.manager.run(id)
+        self.assertEqual(self.manager.get(id)['state'],'completed')
+        self.assertEqual(len(self.ai.requests),3)
+
+    def test_pricing_and_policy_changes_block_automatic(self):
+        self.sync()
+        with self.assertRaises(EngineError):
+            self.automation.mode('automatic',True)
+        self.price()
+        with self.assertRaises(EngineError):
+            self.automation.mode('automatic',True)
+        self.automation.mode('automatic',True,True)
+        self.ready('Show'); self.observe('sonarr:file:20')
+        self.assertEqual(len(self.manager.list()),1)
+        self.service.set_budget({'currency':'USD','job':'0','monthly':'0'})
+        self.assertIsNone(self.manager.claim())
+        self.assertEqual(self.manager.list()[0]['state'],'awaiting-authorization')
+        self.assertEqual(len(self.ai.requests),0)
+
+    def test_targeted_webhook_new_media_and_replay(self):
+        self.sync()
+        self.automatic()
+        self.transport.new=True
+        (self.media/'New.mkv').touch()
+        self.ready('New')
+        token=self.config.sonarr_webhook_token
+        with self.assertRaises(EngineError):
+            self.automation.handle_webhook('sonarr',2,'Download','wrong')
+        self.assertTrue(self.automation.handle_webhook('sonarr',2,'Download',token)['accepted'])
+        self.assertTrue(self.automation.handle_webhook('sonarr',2,'Download',token)['coalesced'])
+        self.clock.advance()
+        self.automation.run_notifications()
+        self.clock.advance()
+        self.automation.discovery.reconcile(['sonarr:file:22'],origin='fallback')
+        self.assertEqual(self.catalog.detail('sonarr:item:13')['state'],'ready')
+        self.assertEqual(len(self.manager.list()),1,self.automation.history(0,10))
+        self.assertTrue(any(path=='/api/v3/series/2' for _,path,_ in self.transport.calls))
+        self.assertTrue(self.automation.handle_webhook('sonarr',2,'Download',token)['coalesced'])
+
+    def test_periodic_missed_event_and_persisted_scheduler(self):
+        self.sync()
+        self.automatic()
+        self.automation.configure({**self.automation.configuration(),'periodic_enabled':True,'live_discovery':False,'scan_minutes':300})
+        with self.service.db.transaction() as c:
+            planned=setting(c,'scheduler')['next_scan']
+        self.clock.advance(301*60)
+        self.ready('Show')
+        self.automation.tick()
+        self.clock.advance()
+        self.automation.tick()
+        self.assertEqual(len(self.manager.list()),1,self.automation.history(0,10))
+        with self.service.db.transaction() as c:
+            next_scan=setting(c,'scheduler')['next_scan']
+        self.assertNotEqual(planned,next_scan)
+        self.restart()
+        with self.service.db.transaction() as c:
+            self.assertEqual(setting(c,'scheduler')['next_scan'],next_scan)
+        self.assertEqual(self.manager.list()[0]['state'],'awaiting-authorization')
+
+    def test_rate_limit_retry_and_uncertain_charge(self):
+        self.ready('Show'); self.sync()
+        self.price()
+        id=self.admit(self.request('rate'))['accepted'][0]['job_id']
+        self.ai.handler=lambda req,cancel:response({'error':{}},429,{'retry-after':'60'})
+        self.assertEqual(self.manager.claim(),id)
+        self.manager.run(id)
+        job=self.manager.get(id)
+        self.assertEqual(job['state'],'queued',job)
+        self.assertEqual(job['retry_count'],1)
+        self.assertIsNotNone(job['retry_at'])
+        self.assertIsNone(self.manager.claim())
+        retry_time=job['retry_at']
+        self.restart()
+        self.assertEqual(self.manager.get(id)['retry_at'],retry_time)
+        self.assertIsNone(self.manager.claim())
+        with self.service.db.transaction(True) as c:
+            c.execute('UPDATE jobs SET retry_at=? WHERE id=?',('2000-01-01T00:00:00+00:00',id))
+            c.execute('UPDATE provider_cooldowns SET until_at=?',('2000-01-01T00:00:00+00:00',))
+        self.ai.handler=FixtureHandler()
+        self.assertEqual(self.manager.claim(),id)
+        self.manager.run(id)
+        self.assertEqual(self.manager.get(id)['state'],'completed')
+        self.ready('Second')
+        second_en=self.media/'Second.en.srt'
+        second_en.write_bytes(second_en.read_bytes().replace(b'Synthetic source',b'Distinct second source'))
+        self.observe('sonarr:file:21')
+        job=self.admit(self.request('uncertain',items=['sonarr:item:12']))['accepted'][0]['job_id']
+        def uncertain(req,cancel):
+            raise EngineError(ErrorCode.TIMEOUT,'fixture',retryable=True,uncertain_charge=True)
+        self.ai.handler=uncertain
+        self.assertEqual(self.manager.claim(),job)
+        self.manager.run(job)
+        self.assertEqual(self.manager.get(job)['state'],'failed')
+        self.assertEqual(self.service.ledger.details(job)['uncertain_requests'],1)
+        with self.assertRaises(EngineError):
+            self.manager.action(job,'retry',actor='owner',approved=True)
+
+    def test_source_revision_and_concurrency_priority(self):
+        self.ready('Show'); self.ready('Second'); self.ready('Movie')
+        self.sync()
+        prefs=self.service.settings()['preferences']; prefs.pop('mode'); prefs['concurrency']=2
+        self.service.preferences(prefs)
+        self.automation.configure({**self.automation.configuration(),'provider_limits':{'fixture':1}})
+        ids=[r['job_id'] for r in self.admit(self.request('collection',kind='collection',works=['sonarr:1','radarr:1']))['accepted']]
+        self.manager.prioritize(ids[-1],True)
+        self.assertEqual(self.manager.claim(),ids[-1])
+        self.assertIsNone(self.manager.claim())
+        self.automation.configure({**self.automation.configuration(),'provider_limits':{'fixture':2}})
+        second=self.manager.claim(); self.assertIsNotNone(second)
+        self.assertIsNone(self.manager.claim())
+        snapshot=self.manager.get(second)
+        with self.service.db.transaction() as c:
+            from script_backend.db import decode
+            pair=decode(c.execute('SELECT snapshot FROM jobs WHERE id=?',(second,)).fetchone()[0])['pair']
+        Path(pair['arabic']).write_bytes(b'changed')
+        self.manager.run(second)
+        self.assertEqual(self.manager.get(second)['state'],'blocked-prerequisites')
+        self.assertEqual(len(self.ai.requests),0)
+
+    def test_concurrent_manual_and_automatic_admission(self):
+        self.sync(); self.automatic()
+        self.ready('Show')
+        self.clock.advance()
+        barrier=Barrier(2)
+        def manual():
+            barrier.wait(timeout=5)
+            return self.admit(self.request('racing'))
+        def automatic():
+            barrier.wait(timeout=5)
+            self.observe('sonarr:file:20')
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures=[pool.submit(manual),pool.submit(automatic)]
+            for future in futures:
+                future.result(timeout=10)
+        self.assertEqual(len(self.manager.list()),1)
+        self.assertEqual(len(self.ai.requests),0)
+
+    def test_actual_parallel_mock_workers(self):
+        from threading import Lock
+        self.ready('Show'); self.ready('Second'); self.ready('Movie')
+        path=self.media/'Second.en.srt'
+        path.write_bytes(path.read_bytes().replace(b'Synthetic source',b'Distinct source'))
+        path=self.media/'Movie.en.srt'
+        path.write_bytes(path.read_bytes().replace(b'Synthetic source',b'Movie source'))
+        self.sync()
+        prefs=self.service.settings()['preferences']; prefs.pop('mode'); prefs['concurrency']=2
+        self.service.preferences(prefs)
+        self.automation.configure({**self.automation.configuration(),'provider_limits':{'fixture':2}})
+        self.admit(self.request('parallel',kind='collection',works=['sonarr:1','radarr:1']))
+        claims=[self.manager.claim(),self.manager.claim()]
+        self.assertTrue(all(claims))
+        self.assertIsNone(self.manager.claim())
+        barrier=Barrier(2); lock=Lock(); active=0; maximum=0
+        handler=FixtureHandler()
+        def simultaneous(req,cancel):
+            nonlocal active,maximum
+            with lock:
+                active+=1
+                maximum=max(maximum,active)
+            barrier.wait(timeout=5)
+            try:
+                return handler(req,cancel)
+            finally:
+                with lock: active-=1
+        self.ai.handler=simultaneous
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(self.manager.run,claims))
+        self.assertEqual(maximum,2)
+        self.assertEqual([self.manager.get(id)['state'] for id in claims],['completed','completed'])
+
+    def test_scan_coalescing_and_outage_recovery(self):
+        self.ready('Show'); self.sync()
+        self.automatic()
+        self.assertFalse(self.automation.request_scan()['coalesced'])
+        self.assertTrue(self.automation.request_scan()['coalesced'])
+        self.automation.tick()
+        last=self.automation.status()['scheduler']['last_success']
+        self.assertTrue(last)
+        self.transport.outage=True
+        self.automation.request_scan(); self.automation.tick()
+        self.assertEqual(self.automation.status()['scheduler']['status'],'error')
+        self.assertEqual(self.automation.status()['scheduler']['last_success'],last)
+        self.assertEqual(len(self.catalog.works('sonarr',0,50)),1)
+        self.ready('Second')
+        self.transport.outage=False
+        self.clock.advance()
+        self.automation.request_scan(); self.automation.tick()
+        self.assertEqual(self.automation.status()['scheduler']['status'],'idle')
+        self.assertEqual(self.catalog.detail('sonarr:item:12')['state'],'ready')
+        self.assertEqual(self.manager.list(),[])
+
+    def test_admission_budget_dry_run_and_unknown_price(self):
+        self.ready('Show'); self.sync()
+        self.service.set_budget({'currency':'USD','job':'0','monthly':'0'})
+        result=self.admit(self.request('unknown'))
+        self.assertFalse(result['accepted'])
+        self.assertEqual(result['blocked'][0]['code'],'budget')
+        self.price()
+        result=self.admit(self.request('zero'))
+        self.assertFalse(result['accepted'])
+        self.assertEqual(result['blocked'][0]['code'],'budget')
+        self.assertEqual(len(self.ai.requests),0)
+
+    def test_native_buffer_bounds_and_rename_hints(self):
+        from script_backend.watcher import ChangeBuffer,Handler
+        from threading import Event
+        from watchdog.events import FileMovedEvent,FileModifiedEvent
+        buffer=ChangeBuffer(Event()); handler=Handler(buffer)
+        handler.dispatch(FileMovedEvent(str(self.media/'Show.en.part'),str(self.media/'Show.en.srt')))
+        for _ in range(25):
+            handler.dispatch(FileModifiedEvent(str(self.media/'Show.en.srt')))
+        output,overflow=buffer.drain(0,force=True)
+        self.assertEqual(len(output),1)
+        self.assertFalse(overflow)
+        self.assertEqual(buffer.stats()['events_coalesced'],25)
+        from script_backend.watcher import EVENT_LIMIT
+        for index in range(EVENT_LIMIT+1):
+            buffer.push(self.media/str(index)/'file.en.srt')
+        self.assertEqual(buffer.stats()['pending_directories'],EVENT_LIMIT)
+        _,overflow=buffer.drain(0,force=True)
+        self.assertTrue(overflow)
+
+    def test_metadata_probe_only_fetches_changed_work(self):
+        self.sync()
+        self.assertEqual(self.catalog.probe('sonarr'),[])
+        self.transport.new=True
+        (self.media/'New.mkv').touch()
+        self.automation.metadata_probe()
+        self.clock.advance()
+        self.automation.run_notifications()
+        self.assertEqual(self.catalog.detail('sonarr:item:13')['state'],'both-missing')
+        self.assertTrue(any(p=='/api/v3/series/2' for _,p,_ in self.transport.calls))
+        self.assertEqual(self.catalog.probe('sonarr'),[])
+        self.assertEqual(self.manager.list(),[])
+
+    def test_overlapping_media_stems_and_ambiguous_versions(self):
+        self.ready('Show')
+        (self.media/'Show.extra.mkv').touch()
+        self.ready('Show.extra')
+        self.sync()
+        self.assertEqual(self.state(),'ready')
+        (self.media/'Show.mp4').touch()
+        self.observe('sonarr:file:20')
+        self.assertEqual(self.state(),'ambiguous')
+        self.assertEqual(self.manager.list(),[])
+
+    def test_webhook_http_authentication_boundary(self):
+        from base64 import b64encode
+        from fastapi.testclient import TestClient
+        from script_backend.api import create_app
+        self.close()
+        app=create_app(self.config,transport_factory=lambda _:self.ai,integration_transport_factory=lambda _:self.transport,background=False)
+        with TestClient(app) as client:
+            base='/api/v1'
+            path=base+'/automation/events/sonarr'
+            self.assertEqual(client.post(path,json={'eventType':'Test'}).status_code,401)
+            token=self.config.sonarr_webhook_token
+            self.assertEqual(client.post(path,json={'eventType':'Test'},headers={'X-Script-Webhook-Token':token}).status_code,202)
+            basic=b64encode(('script:'+token).encode()).decode()
+            self.assertEqual(client.post(path,json={'eventType':'Test'},headers={'Authorization':'Basic '+basic}).status_code,202)
+            self.assertEqual(client.get(base+'/automation/status',headers={'X-Script-Webhook-Token':token}).status_code,401)
+            self.assertEqual(client.get(base+'/jobs',headers={'Authorization':'Basic '+basic}).status_code,401)
+
+    def test_newer_manual_mode_supersedes_inflight_enablement(self):
+        from threading import Event
+        from unittest.mock import patch
+        self.sync()
+        self.price()
+        self.service.set_budget({'currency':'USD','job':'2','monthly':'10'})
+        entered=Event(); release=Event()
+        original=self.automation.discovery.reconcile
+        def delayed(*args,**kwargs):
+            if kwargs.get('origin')=='baseline':
+                entered.set()
+                if not release.wait(5):
+                    raise AssertionError('Mode request did not release')
+            return original(*args,**kwargs)
+        with patch.object(self.automation.discovery,'reconcile',side_effect=delayed):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                future=pool.submit(self.automation.mode,'automatic',True)
+                self.assertTrue(entered.wait(5))
+                self.automation.mode('manual',False)
+                release.set()
+                with self.assertRaises(EngineError) as raised:
+                    future.result(timeout=10)
+                self.assertEqual(str(raised.exception.code),'mode_request_superseded')
+        self.assertEqual(self.service.settings()['preferences']['mode'],'manual')
+        self.assertEqual(self.manager.list(),[])

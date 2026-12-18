@@ -162,7 +162,12 @@ class BackendTests(TestCase):
             self.service.admit_automatic('scope')
         with self.assertRaises(EngineError):
             self.service.mode('automatic')
-        self.service.mode('automatic',True)
+        with self.assertRaises(EngineError):
+            self.service.mode('automatic',True)
+        self.service.set_price('fixture','fixture-model',{'currency':'USD','source':'fixture','effective_date':datetime.now(timezone.utc).date().isoformat(),'input_per_million':'1','output_per_million':'1'})
+        with self.assertRaises(EngineError):
+            self.service.mode('automatic',True)
+        self.service.mode('automatic',True,acknowledge_unlimited=True)
         with self.assertRaises(EngineError):
             self.service.admit_automatic('scope')
         with self.assertRaises(EngineError):
@@ -374,7 +379,9 @@ class BackendTests(TestCase):
         self.assertEqual(len(self.transport.requests),3)
 
     def test_automatic_restart_and_unknown_cost_monthly_guard(self):
-        self.provider(); self.service.mode('automatic',True)
+        self.provider()
+        self.service.set_price('fixture','fixture-model',{'currency':'USD','source':'fixture','effective_date':datetime.now(timezone.utc).date().isoformat(),'input_per_million':'1','output_per_million':'1'})
+        self.service.mode('automatic',True,acknowledge_unlimited=True)
         a=self.project.root/'New.ar.srt'; e=self.project.root/'New.en.srt'
         a.write_bytes(self.project.a.read_bytes()); e.write_bytes(self.project.e.read_bytes())
         self.service.register_pair('new',a,e,self.project.out,identity_confirmed=True,newly_eligible=True)

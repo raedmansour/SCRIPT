@@ -71,3 +71,12 @@ Stage 03 adds authenticated read-only Sonarr, Radarr and Bazarr catalog synchron
 - Configure integrations with explicit server-side local endpoint authorization and encrypted independent credentials. Use server-owned catalog IDs and file relationships. Bazarr remains responsible for acquiring subtitles. Filesystem inspection determines actual external SRT availability.
 - Catalog previews contain candidate pairs, never processing authorization. Stage 04 should use this trusted boundary when implementing scoped event reconciliation, eligibility transitions and scheduling. Admission must remain explicit under Stage 02 policy. Existing NOIR outputs are preserved and stale/unverified outputs require owner review.
 - Stage 05 should bind the existing service layer to the catalog APIs and add path mapping, candidate selection and scope preview controls using the approved V3.4 design.
+
+## Stage 04 discovery and automation handoff
+
+Stage 04 adds native filesystem discovery, bounded stat reconciliation, authenticated Sonarr/Radarr notification hints, periodic and manual scans, explicit candidate selection and trusted manual/automatic admission. See [automation architecture and APIs](docs/stage04-automation.md) and [Stage 04 final report](docs/stage04-report.md).
+
+- Manual is the fresh-install processing default. Discovery is independent of admission. Automatic policy requires a baseline, explicit metered permission, configured pricing and unlimited-budget acknowledgement when applicable. Startup and old automatic work remain conservative. Mode changes hold new automatic dispatch and leave in-flight accounting intact.
+- Use /automation/scope-preview and /automation/admit for catalog actions with trusted IDs, current candidate evidence and idempotency keys. Show accepted, skipped and blocked items and preserve unknown cost. Source choices are writeable by authenticated file ID and digest.
+- The existing durable worker now includes per-provider concurrency, priority, bounded scheduled retries and provider cooldowns. Preserve job IDs, authorization, cached validated batches, source immutability and transactionally reserved budgets.
+- Stage 05 should connect the approved V3.4 controls through the existing service layer to the documented /api/v1 settings, discovery, scope, selection, queue and status contracts. Existing UI, localization and design remain preserved. Live integration and deployment qualification are still required.

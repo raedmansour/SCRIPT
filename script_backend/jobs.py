@@ -1,6 +1,7 @@
 """Bounded durable worker, job transitions and startup reconciliation."""
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
+from datetime import datetime,timedelta,timezone
 from pathlib import Path
 from threading import Event, Thread
 from uuid import uuid4
@@ -13,6 +14,7 @@ from .db import decode, encode, now, setting
 from .files import verify_pair, JournaledOutput, recover_receipt, publication_unresolved
 from .ledger import budget, pricing
 from .service import fail, provider_config, transition, record_authorization
+from .automation_policy import policy_valid
 
 
 ACTIVE = ('preparing','processing')
@@ -108,11 +110,29 @@ class JobManager:
     def claim(self):
         with self.db.transaction(True) as connection:
             maximum = setting(connection,'preferences')['concurrency']
-            running = connection.execute("SELECT count(*) FROM jobs WHERE state IN ('preparing','processing')").fetchone()[0]
-            if running >= maximum or self.stop.is_set():
+            active=connection.execute("SELECT json_extract(snapshot,'$.provider.id') AS provider_id,count(*) AS count FROM jobs WHERE state IN ('preparing','processing') GROUP BY provider_id").fetchall()
+            running={r['provider_id']:r['count'] for r in active}
+            if sum(running.values()) >= maximum or self.stop.is_set():
                 return None
-            row = connection.execute("SELECT id FROM jobs WHERE state='queued' ORDER BY created,id LIMIT 1").fetchone()
-            if row:
+            limits=setting(connection,'automation')['provider_limits']
+            blocked=[provider for provider,count in running.items() if count>=limits.get(provider,maximum)]
+            clause="SELECT * FROM jobs WHERE state='queued' AND (retry_at IS NULL OR retry_at<=?) AND NOT EXISTS (SELECT 1 FROM provider_cooldowns pc WHERE pc.provider_id=json_extract(jobs.snapshot,'$.provider.id') AND pc.until_at>?)"
+            args=[now(),now()]
+            if blocked:
+                clause+=" AND json_extract(snapshot,'$.provider.id') NOT IN ("+','.join('?' for _ in blocked)+')'
+                args.extend(blocked)
+            rows=connection.execute(clause+' ORDER BY priority DESC,created,id LIMIT 100',args).fetchall()
+            for row in rows:
+                auth=decode(row['authorization'])
+                if auth['mode']=='automatic' and not policy_valid(connection,auth):
+                    transition(connection,row['id'],'awaiting-authorization','automatic_policy_changed')
+                    continue
+                provider=decode(row['snapshot'])['provider']['id']
+                if running.get(provider,0)>=limits.get(provider,maximum):
+                    continue
+                cooldown=connection.execute('SELECT until_at FROM provider_cooldowns WHERE provider_id=?',(provider,)).fetchone()
+                if cooldown and cooldown[0]>now():
+                    continue
                 transition(connection,row['id'],'preparing',owner=self.owner)
                 return row['id']
         return None
@@ -141,6 +161,15 @@ class JobManager:
             if not self.service.config.inference_enabled:
                 fail('missing_prerequisites')
             a,e,out = verify_pair(self.service.config,snapshot['pair'])
+            if snapshot['pair'].get('catalog_file_id'):
+                from .media_client import map_path
+                with self.db.transaction() as connection:
+                    catalog=connection.execute('SELECT f.path,f.pair,f.available,w.available AS work_available,i.enabled,i.status,i.mappings FROM media_files f JOIN media_works w ON w.id=f.work_id JOIN integrations i ON i.kind=w.service WHERE f.id=?',(snapshot['pair']['catalog_file_id'],)).fetchone()
+                if not catalog or not catalog['available'] or not catalog['work_available'] or not catalog['enabled'] or catalog['status'] not in ('synchronized','synchronizing') or str(map_path(catalog['path'],decode(catalog['mappings']),self.service.config.input_roots))!=snapshot['pair']['media_path']:
+                    fail('missing_prerequisites')
+                current=decode(catalog['pair'])
+                if not current or any(current[key]!=snapshot['pair'][key] for key in ('arabic_hash','english_hash')) or current['arabic']!=a.name or current['english']!=e.name:
+                    fail('source_changed')
             provider = provider_config(snapshot['provider'])
             if provider.credential_ref and not self.service.vault.resolve(provider.credential_ref):
                 fail('missing_prerequisites')
@@ -183,7 +212,7 @@ class JobManager:
             code = str(exc.code) if isinstance(exc,EngineError) else 'internal_error'
             with self.db.transaction(True) as connection:
                 self.service.ledger.recover(connection,id)
-                current = connection.execute('SELECT command,intent FROM jobs WHERE id=?',(id,)).fetchone()
+                current = connection.execute('SELECT * FROM jobs WHERE id=?',(id,)).fetchone()
                 intent = decode(current['intent']) if current['intent'] else None
                 receipt = recover_receipt(self.service.config,intent)
                 if receipt:
@@ -194,17 +223,37 @@ class JobManager:
                     command = current['command']
                     if command=='cancel':
                         state='cancelled'
+                    elif command=='hold' or auth['mode']=='automatic' and not policy_valid(connection,auth):
+                        state='awaiting-authorization'
                     elif command=='pause' or self.stop.is_set():
                         state='paused' if command=='pause' else 'interrupted'
                     elif code in ('budget','request_limit'):
                         state='blocked-budget'
-                    elif code in ('configuration','missing_prerequisites','authentication','incompatible_subtitles'):
+                    elif code in ('configuration','missing_prerequisites','authentication','incompatible_subtitles','invalid_subtitle','source_discrepancy','source_changed','media_unavailable','unsafe_media_path','path_mapping_required'):
                         state='blocked-prerequisites'
                     else:
                         state='failed'
-                    transition(connection,id,state,code)
+                    if state=='failed' and self.retry_later(connection,current,exc,code,snapshot):
+                        pass
+                    else:
+                        transition(connection,id,state,code)
         finally:
             self.wake.set()
+
+    def retry_later(self,connection,row,exc,code,snapshot):
+        if not isinstance(exc,EngineError) or not exc.retryable or code not in ('rate_limit','unavailable','connection','timeout'):
+            return False
+        settings=snapshot.get('recovery') or setting(connection,'automation')
+        count=row['retry_count']
+        if count>=settings['max_retries'] or snapshot['provider']['metered'] and connection.execute('SELECT 1 FROM usage WHERE job_id=? AND (uncertain=1 OR record IS NULL)',(row['id'],)).fetchone():
+            return False
+        delay=max(min(settings['retry_minutes']*60*2**count,525600*60),exc.retry_after or 0)
+        if delay>525600*60:
+            return False
+        due=(datetime.now(timezone.utc)+timedelta(seconds=delay)).isoformat()
+        transition(connection,row['id'],'queued',code)
+        connection.execute('UPDATE jobs SET retry_at=?,retry_count=? WHERE id=?',(due,count+1,row['id']))
+        return True
 
     def list(self, offset=0, limit=50, history=False):
         with self.db.transaction() as connection:
@@ -230,7 +279,7 @@ class JobManager:
             receipt['path'] = Path(receipt['path']).name
             receipt['quality_verified'] = False
         evidence = {k:v for k,v in auth.items() if k!='actor'}
-        return {k:row[k] for k in ('id','pair_id','state','error','created','updated','command')} | {
+        return {k:row[k] for k in ('id','pair_id','state','error','created','updated','command','priority','retry_at','retry_count')} | {
             'provider_id':snap['provider']['id'],'model':snap['provider']['model'],'scope':snap['scope'],
             'authorization':evidence,'budget':snap['budget'],'options':snap['options'],
             'progress':decode(row['progress']) if row['progress'] else None,'receipt':receipt}
@@ -276,11 +325,25 @@ class JobManager:
                     if not 1<=max_requests<=5000:
                         fail()
                     snap['options']['max_requests']=max_requests
+                settings=setting(connection,'automation')
+                snap['recovery']={key:settings[key] for key in ('retry_minutes','max_retries')}
                 connection.execute('UPDATE jobs SET authorization=?,snapshot=? WHERE id=?',(encode(auth),encode(snap),id))
+                connection.execute('UPDATE jobs SET retry_count=0 WHERE id=?',(id,))
                 record_authorization(connection,id,auth,snap)
                 transition(connection,id,'queued')
             else:
                 fail('invalid_transition')
+        self.wake.set()
+        return self.get(id)
+
+    def prioritize(self,id,priority):
+        with self.db.transaction(True) as connection:
+            row=connection.execute('SELECT state FROM jobs WHERE id=?',(id,)).fetchone()
+            if not row:
+                fail('not_found')
+            if row['state']!='queued':
+                fail('invalid_transition')
+            connection.execute('UPDATE jobs SET priority=?,updated=? WHERE id=?',(int(priority),now(),id))
         self.wake.set()
         return self.get(id)
 
