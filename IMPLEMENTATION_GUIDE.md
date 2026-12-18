@@ -63,3 +63,11 @@ Stage 02 provides the independent Python FastAPI/SQLite backend. The approved V3
 - Preserve source fingerprints, validated input/output roots, established Stage 01 translation policies, encrypted batch recovery, outstanding accounting evidence, NOIR output with atomic no-overwrite publication, and restart receipts. API job completion signifies structural processing and publication only. Live AI quality remains unverified.
 - The local CLI requires separate vault and owner authentication secrets, binds loopback and leaves inference capability disabled by default. Future Docker/network access requires a private local data volume, mounted secrets and authenticated TLS. See backend architecture documentation for backup, restore and SQLite journal selection.
 - Stage 05 should connect the existing service layer to /api/v1 and adopt typed job progress, error codes, costs, prices and authorization records as documented. Preserve V3.4 and its Arabic/English localization patterns. The Stage 02 checkpoint awaits owner review before Stage 03.
+
+## Stage 03 media integration handoff
+
+Stage 03 adds authenticated read-only Sonarr, Radarr and Bazarr catalog synchronization, trusted longest-prefix path mappings, external SRT discovery and deterministic eligibility and scope previews. See [integration architecture and API](docs/stage03-integrations.md) and [Stage 03 report](docs/stage03-report.md).
+
+- Configure integrations with explicit server-side local endpoint authorization and encrypted independent credentials. Use server-owned catalog IDs and file relationships. Bazarr remains responsible for acquiring subtitles. Filesystem inspection determines actual external SRT availability.
+- Catalog previews contain candidate pairs, never processing authorization. Stage 04 should use this trusted boundary when implementing scoped event reconciliation, eligibility transitions and scheduling. Admission must remain explicit under Stage 02 policy. Existing NOIR outputs are preserved and stale/unverified outputs require owner review.
+- Stage 05 should bind the existing service layer to the catalog APIs and add path mapping, candidate selection and scope preview controls using the approved V3.4 design.

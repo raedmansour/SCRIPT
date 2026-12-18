@@ -91,6 +91,15 @@ MIGRATIONS = (
     ALTER TABLE jobs ADD COLUMN output_key TEXT;
     CREATE INDEX jobs_output ON jobs(output_key,state);
     """,
+    """
+    CREATE TABLE integrations (kind TEXT PRIMARY KEY, url TEXT NOT NULL, enabled INTEGER NOT NULL, mappings TEXT NOT NULL, secret BLOB, status TEXT NOT NULL, last_success TEXT, error TEXT, version TEXT, progress TEXT);
+    CREATE TABLE media_works (id TEXT PRIMARY KEY, service TEXT NOT NULL, metadata TEXT NOT NULL, available INTEGER NOT NULL);
+    CREATE TABLE media_items (id TEXT PRIMARY KEY, work_id TEXT NOT NULL REFERENCES media_works(id), season INTEGER, metadata TEXT NOT NULL, available INTEGER NOT NULL);
+    CREATE INDEX media_items_work ON media_items(work_id,season);
+    CREATE TABLE media_files (id TEXT PRIMARY KEY, work_id TEXT NOT NULL REFERENCES media_works(id), path TEXT NOT NULL, metadata TEXT NOT NULL, state TEXT NOT NULL, pair TEXT, subtitles TEXT NOT NULL, available INTEGER NOT NULL);
+    CREATE TABLE media_links (item_id TEXT NOT NULL REFERENCES media_items(id), file_id TEXT NOT NULL REFERENCES media_files(id), PRIMARY KEY(item_id,file_id));
+    CREATE TABLE bazarr_metadata (id TEXT PRIMARY KEY, metadata TEXT NOT NULL);
+    """,
 )
 
 
@@ -163,6 +172,7 @@ class Database:
             target.execute('DELETE FROM sessions')
             if not include_credentials:
                 target.execute('DELETE FROM credentials')
+                target.execute('UPDATE integrations SET secret=NULL')
                 target.execute('DELETE FROM batches')
                 target.execute('DELETE FROM vault_metadata')
             target.commit()

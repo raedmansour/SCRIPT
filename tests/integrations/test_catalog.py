@@ -1,0 +1,160 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
+from unittest import TestCase
+from cryptography.fernet import Fernet
+from fastapi.testclient import TestClient
+from script_backend.security import Config
+from script_backend.api import create_app
+from script_backend.media_client import map_path
+from script_engine.errors import EngineError
+from script_engine.transport import HttpResponse
+import json
+
+
+class FixtureTransport:
+    def __init__(self):
+        self.calls=[]
+        self.removed=False
+    def send(self,request,cancellation):
+        self.calls.append(request.method)
+        path=urlsplit(request.url).path
+        values={
+            '/api/v3/system/status':{'version':'4.0'},
+            '/api/system/status':{'version':'1.5'},
+            '/api/v3/series':[] if self.removed else [{'id':1,'title':'Synthetic','tvdbId':100}],
+            '/api/v3/episode':[{'id':10,'seasonNumber':0,'episodeNumber':1,'episodeFileId':20},{'id':11,'seasonNumber':1,'episodeNumber':2,'episodeFileId':20,'absoluteEpisodeNumber':3}],
+            '/api/v3/episodefile':[{'id':20,'path':'/tv/Show.mkv'}],
+            '/api/v3/movie':[{'id':1,'title':'Same title','hasFile':True,'movieFileId':30}],
+            '/api/v3/moviefile':[{'id':30,'path':'/tv/Movie.mkv'}],
+            '/api/episodes':{'data':[{'sonarrEpisodeId':10,'subtitles':[{'code2':'ar'}]}]},
+            '/api/movies':{'data':[{'radarrId':1,'subtitles':[]}],'total':1},
+        }
+        return HttpResponse(200,{},json.dumps(values[path]).encode())
+
+
+class IntegrationTests(TestCase):
+    def test_authenticated_catalog_discovery_restart_and_removal(self):
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp); media=root/'media'; media.mkdir()
+            for name in ('Show','Movie'):
+                (media/(name+'.mkv')).touch()
+                for lang,text in (('ar','مرحبا'),('en','Hello there')):
+                    (media/(name+'.'+lang+'.srt')).write_text('\n\n'.join(f'{i}\n00:00:{i*3:02},000 --> 00:00:{i*3+2:02},000\n{text}' for i in range(1,8))+'\n',encoding='utf8')
+            originals={p:p.read_bytes() for p in media.glob('*.srt')}
+            transport=FixtureTransport()
+            url='http://sonarr:8989'
+            config=Config(root/'data',Fernet.generate_key().decode(),'owner-'+'x'*40,(media,),(media,),(),False,(url,))
+            app=create_app(config,integration_transport_factory=lambda _:transport,background=False)
+            with TestClient(app) as client:
+                base='/api/v1'
+                self.assertEqual(client.get(base+'/integrations').status_code,401)
+                token=client.post(base+'/auth/session',json={'owner_token':config.owner_token}).json()['token']
+                headers={'Authorization':'Bearer '+token}
+                for kind in ('sonarr','radarr','bazarr'):
+                    response=client.put(base+'/integrations/'+kind,headers=headers,json={'url':url,'secret':'synthetic-secret','mappings':[{'source':'/tv','destination':str(media)}]})
+                    self.assertEqual(response.status_code,200,response.text)
+                    self.assertNotIn('synthetic-secret',response.text)
+                    self.assertEqual(client.post(base+'/integrations/'+kind+'/connection-test',headers=headers).status_code,200)
+                    response=client.post(base+'/integrations/'+kind+'/sync',headers=headers)
+                    self.assertEqual(response.status_code,200,response.text)
+                seasons=client.get(base+'/library/works/sonarr:1/seasons',headers=headers).json()
+                self.assertEqual([s['season'] for s in seasons],[0,1])
+                items=client.get(base+'/library/works/sonarr:1/items',headers=headers).json()
+                self.assertEqual(items[0]['files'][0]['id'],items[1]['files'][0]['id'])
+                self.assertIsNotNone(items[0]['bazarr'])
+                preview=client.post(base+'/library/scope-preview',headers=headers,json={'work_ids':['sonarr:1']}).json()
+                self.assertEqual(preview['total'],2)
+                self.assertFalse(preview['authorized'])
+                self.assertEqual(client.get(base+'/jobs',headers=headers).json(),[])
+                self.assertEqual(set(transport.calls),{'GET'})
+                self.assertEqual(originals,{p:p.read_bytes() for p in media.glob('*.srt')})
+                self.assertEqual(map_path('C:\\TV\\Show.mkv',[{'source':'C:\\TV','destination':str(media)}],(media,)),media/'Show.mkv')
+                with self.assertRaises(EngineError):
+                    map_path('/tv/../Show.mkv',[{'source':'/tv','destination':str(media)}],(media,))
+            with TestClient(create_app(config,integration_transport_factory=lambda _:transport,background=False)) as client:
+                self.assertEqual(len(client.get(base+'/library/series',headers=headers).json()),1)
+                transport.removed=True
+                self.assertEqual(client.post(base+'/integrations/sonarr/sync',headers=headers).status_code,200)
+                self.assertFalse(client.get(base+'/library/series',headers=headers).json()[0]['available'])
+
+    def test_subtitle_rank_forced_ambiguous_enhanced_stale(self):
+        from script_backend.media_subtitles import discover
+        from script_backend.files import file_hash
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp); video=root/'Film.mkv'; video.touch()
+            def subtitle(name,text):
+                p=root/name
+                p.write_text('\n\n'.join(f'{i}\n00:00:{i*3:02},000 --> 00:00:{i*3+2:02},000\n{text}' for i in range(1,8))+'\n',encoding='utf8')
+                return p
+            ar=subtitle('Film.ar.srt','مرحبا')
+            en=subtitle('Film.eng.srt','Hello there')
+            subtitle('Film.ar.sdh.srt','مرحبا')
+            subtitle('Film.en.forced.srt','Hello there')
+            state,pair,rows=discover(video,(root,),'NOIR',{})
+            self.assertEqual(state,'ready',rows)
+            self.assertEqual(pair['arabic'],ar.name)
+            extra=subtitle('Film.ara.srt','أهلا')
+            self.assertEqual(discover(video,(root,),'NOIR',{})[0],'ambiguous')
+            extra.unlink()
+            output=subtitle('Film.ar.NOIR.2.srt','مرحبا')
+            self.assertEqual(discover(video,(root,),'NOIR',{})[0],'output-unverified')
+            receipts={str(output):{'sha256':file_hash(output),'hashes':[file_hash(ar),file_hash(en)]}}
+            self.assertEqual(discover(video,(root,),'NOIR',receipts)[0],'already-enhanced')
+            subtitle('Film.ar.srt','أهلا')
+            self.assertEqual(discover(video,(root,),'NOIR',receipts)[0],'enhanced-stale')
+
+    def test_client_authentication_and_pagination(self):
+        from script_backend.media_client import Client, endpoint
+        class Paged:
+            def __init__(self): self.n=0
+            def send(self,request,cancellation):
+                self.n+=1
+                if self.n==1:
+                    return HttpResponse(200,{},json.dumps({'data':[{'radarrId':i+1} for i in range(100)],'total':101}).encode())
+                return HttpResponse(200,{},b'{"data":[{"radarrId":101}],"total":101}')
+        self.assertEqual(len(Client('bazarr','http://bazarr','secret',Paged()).bazarr_rows('/api/movies')),101)
+        class Denied:
+            def send(self,*args): return HttpResponse(401,{},b'private')
+        with self.assertRaises(EngineError) as raised:
+            Client('sonarr','http://sonarr','secret',Denied()).status()
+        self.assertEqual(str(raised.exception.code),'integration_authentication')
+        with self.assertRaises(EngineError):
+            endpoint('http://169.254.169.254',())
+
+    def test_path_mapping_longest_prefix_missing_and_link_guard(self):
+        from script_backend.media_client import safe_local
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp); one=root/'one'; two=root/'two'
+            one.mkdir(); two.mkdir(); file=two/'movie.mkv'; file.touch()
+            mappings=[{'source':'/media','destination':str(one)},{'source':'/media/movies','destination':str(two)}]
+            self.assertEqual(map_path('/media/movies/movie.mkv',mappings,(root,)),file)
+            with self.assertRaises(EngineError):
+                map_path('/unknown/movie.mkv',mappings,(root,))
+            with self.assertRaises(EngineError):
+                map_path('/media/movies/missing.mkv',mappings,(root,))
+            with patch.object(Path,'lstat',return_value=SimpleNamespace(st_mode=0,st_file_attributes=0x400)):
+                with self.assertRaises(EngineError):
+                    safe_local(file,(root,))
+
+    def test_partial_response_preserves_catalog(self):
+        class Partial(FixtureTransport):
+            damaged=False
+            def send(self,request,cancellation):
+                if self.damaged and urlsplit(request.url).path=='/api/v3/episodefile':
+                    return HttpResponse(503,{},b'{}')
+                return super().send(request,cancellation)
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp); url='http://sonarr:8989'; transport=Partial()
+            config=Config(root/'data',Fernet.generate_key().decode(),'owner-'+'x'*40,(root,),(root,),(),False,(url,))
+            with TestClient(create_app(config,integration_transport_factory=lambda _:transport,background=False)) as client:
+                token=client.post('/api/v1/auth/session',json={'owner_token':config.owner_token}).json()['token']
+                headers={'Authorization':'Bearer '+token}
+                client.put('/api/v1/integrations/sonarr',headers=headers,json={'url':url,'secret':'synthetic-secret','mappings':[{'source':'/tv','destination':str(root)}]})
+                self.assertEqual(client.post('/api/v1/integrations/sonarr/sync',headers=headers).status_code,200)
+                transport.damaged=True
+                self.assertEqual(client.post('/api/v1/integrations/sonarr/sync',headers=headers).status_code,400)
+                self.assertEqual(len(client.get('/api/v1/library/series',headers=headers).json()),1)
+                self.assertTrue(client.get('/api/v1/library/series',headers=headers).json()[0]['available'])

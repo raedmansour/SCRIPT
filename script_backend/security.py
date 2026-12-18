@@ -35,6 +35,7 @@ class Config:
     output_roots: tuple[Path, ...] = ()
     allowed_endpoints: tuple[str, ...] = ()
     inference_enabled: bool = False
+    integration_endpoints: tuple[str, ...] = ()
 
     def __post_init__(self):
         Fernet(self.encryption_key.encode('ascii'))
@@ -54,7 +55,8 @@ class Config:
         return cls(Path(os.environ.get('SCRIPT_DATA_DIR', Path.home() / '.script-data')), key, token,
                    roots('SCRIPT_INPUT_ROOTS'), roots('SCRIPT_OUTPUT_ROOTS'),
                    tuple(x.rstrip('/') for x in os.environ.get('SCRIPT_ALLOWED_ENDPOINTS', '').split(',') if x),
-                   os.environ.get('SCRIPT_ALLOW_INFERENCE') == '1')
+                   os.environ.get('SCRIPT_ALLOW_INFERENCE') == '1',
+                   tuple(x.rstrip('/') for x in os.environ.get('SCRIPT_INTEGRATION_ENDPOINTS','').split(',') if x))
 
 
 class Vault:

@@ -75,14 +75,19 @@ Offset = Annotated[int,Query(ge=0,le=1000000)]
 Limit = Annotated[int,Query(ge=1,le=100)]
 
 
-def create_app(config=None, *, transport_factory=None, background=True):
+def create_app(config=None, *, transport_factory=None, integration_transport_factory=None, background=True):
     config = config or Config.from_env()
     service = Service(config, transport_factory=transport_factory)
     manager = JobManager(service)
+    from .catalog import Catalog
+    from .catalog_api import attach
+    catalog = Catalog(service,integration_transport_factory)
 
     @asynccontextmanager
     async def lifespan(app):
         manager.start(background=background)
+        with service.db.transaction(True) as connection:
+            connection.execute("UPDATE integrations SET status='error',error='synchronization_interrupted' WHERE status='synchronizing'")
         app.state.ready = True
         try:
             yield
@@ -302,5 +307,6 @@ def create_app(config=None, *, transport_factory=None, background=True):
         return manager.cache_cleanup()
 
     app.include_router(public)
+    attach(protected,catalog)
     app.include_router(protected)
     return app

@@ -1,6 +1,6 @@
 """Configuration, provider, trusted scope and authorization services."""
 from dataclasses import asdict, replace
-from datetime import date
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 import os
@@ -168,7 +168,7 @@ class Service:
 
     def set_price(self, id, model, data):
         item = pricing({'provider_id':id,'model':model,**data})
-        if item.effective_date > date.today():
+        if item.effective_date > datetime.now(timezone.utc).date():
             fail()
         with self.db.transaction(True) as connection:
             self.get_provider(connection,id)

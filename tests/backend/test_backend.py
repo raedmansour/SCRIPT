@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
-from datetime import date
+from datetime import datetime, timezone
 import sqlite3
 import subprocess
 import sys
@@ -248,7 +248,7 @@ class BackendTests(TestCase):
         self.assertEqual(self.manager.claim(),job)
         with self.service.db.transaction(True) as conn:
             transition(conn,job,'processing',owner=self.manager.owner)
-        price = Pricing('fixture','fixture-model','USD','fixture',date.today(),Decimal('1000000'),Decimal('1000000'))
+        price = Pricing('fixture','fixture-model','USD','fixture',datetime.now(timezone.utc).date(),Decimal('1000000'),Decimal('1000000'))
         limits = BudgetLimits('USD',Decimal('3'),Decimal('3'))
         def reserve(_):
             try:
@@ -319,7 +319,7 @@ class BackendTests(TestCase):
         job=self.service.admit('scope',actor='owner',approved=True,allow_paid=True)[0]
         self.assertEqual(self.process(job)['state'],'blocked-budget')
         self.assertEqual(len(self.transport.requests),0)
-        self.service.set_price('fixture','fixture-model',{'currency':'USD','source':'fixture price','effective_date':date.today().isoformat(),'input_per_million':'1','output_per_million':'1','cached_per_million':'1','cache_write_per_million':'1'})
+        self.service.set_price('fixture','fixture-model',{'currency':'USD','source':'fixture price','effective_date':datetime.now(timezone.utc).date().isoformat(),'input_per_million':'1','output_per_million':'1','cached_per_million':'1','cache_write_per_million':'1'})
         with self.assertRaises(EngineError):
             self.manager.action(job,'retry',actor='owner',refresh_pricing=True)
         self.manager.action(job,'retry',actor='owner',approved=True,refresh_pricing=True)
@@ -396,7 +396,7 @@ class BackendTests(TestCase):
         self.manager.action(auto,'resume',actor='owner',approved=True)
         with self.service.db.transaction(True) as conn:
             transition(conn,auto,'processing',owner=self.manager.owner)
-        price=Pricing('fixture','fixture-model','USD','fixture',date.today(),Decimal('1'),Decimal('1'))
+        price=Pricing('fixture','fixture-model','USD','fixture',datetime.now(timezone.utc).date(),Decimal('1'),Decimal('1'))
         with self.assertRaises(EngineError):
             self.service.ledger.reserve(auto,'fixture','fixture-model',Tokens(1,1),price,BudgetLimits(),metered=True)
 
@@ -414,7 +414,7 @@ class BackendTests(TestCase):
             id=self.manager.claim()
             with self.service.db.transaction(True) as conn:
                 transition(conn,id,'processing',owner=self.manager.owner)
-        price=Pricing('fixture','fixture-model','USD','fixture',date.today(),Decimal('1000000'),Decimal('1000000'))
+        price=Pricing('fixture','fixture-model','USD','fixture',datetime.now(timezone.utc).date(),Decimal('1000000'),Decimal('1000000'))
         def reserve(id):
             try:
                 return self.service.ledger.reserve(id,'fixture','fixture-model',Tokens(1,1),price,BudgetLimits(),metered=True)
