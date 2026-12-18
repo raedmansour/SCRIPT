@@ -1,0 +1,44 @@
+/* Directional properties mirror the interface without duplicating the layouts. */
+html[lang=ar] { --font: 'IBM Plex Sans Arabic', 'Inter Variable', 'Noto Sans Arabic', Tahoma, 'Segoe UI', Arial, sans-serif; }
+html[lang=ar] body { line-height: 1.65; }
+html[lang=ar] h1, html[lang=ar] h2, html[lang=ar] h3, html[lang=ar] .nav-label,
+html[lang=ar] .brand-copy small, html[lang=ar] .eyebrow { letter-spacing: 0; }
+html[lang=ar] h1 { line-height: 1.35; }
+html[lang=ar] .brand-copy strong { font-family: 'Inter Variable', Arial, sans-serif; }
+html[lang=ar] .brand-copy small { font-size: 12px; }
+html[lang=ar] .nav-label { font-size: 12px; }
+html[lang=ar] .sidebar .nav-link { font-size: 15.5px; }
+html[lang=ar] .engine-indicator { font-size: 12px; }
+html[lang=ar] .btn,html[lang=ar] .status,html[lang=ar] .select-trigger { line-height: 1.5; }
+html[lang=ar] .btn { min-height: 40px; }
+html[lang=ar] .btn.small { min-height: 33px; }
+html[lang=ar] .stat-label,html[lang=ar] .panel-head h2 { line-height: 1.5; }
+html[lang=ar] .status { font-size: 13px; }
+html[dir=rtl] .switch[data-state=checked] .switch-thumb { transform: translateX(-18px); }
+html[dir=rtl] .back-link svg,html[dir=rtl] .text-link svg.lucide-arrow-up-right,
+html[dir=rtl] .stat-arrow { transform: scaleX(-1); }
+html[dir=rtl] .history-row { text-align: start; }
+html[dir=rtl] .poster-studio { direction: ltr; unicode-bidi: isolate; }
+html[dir=rtl] .file-example code { text-align: left; direction: ltr; unicode-bidi: isolate; }
+html[dir=rtl] .input-wrap input[dir=ltr] { text-align: left; }
+html[dir=rtl] .language-options { direction: ltr; }
+.language-settings { direction: ltr; }
+.language-settings button[lang=ar] { font-family: 'IBM Plex Sans Arabic', 'Noto Sans Arabic', Tahoma, sans-serif; }
+.language-settings button[lang=en] { font-family: 'Inter Variable', Arial, sans-serif; }
+html[dir=rtl] .stat-number,html[dir=rtl] .coverage-number { direction: ltr; unicode-bidi: isolate; text-align: right; }
+html[dir=rtl] .coverage-number span { margin-inline-start: 2px; }
+html[dir=rtl] .job-progress span { direction: ltr; unicode-bidi: isolate; }
+html[dir=rtl] .detail-meta span,html[dir=rtl] .media-info h3 { unicode-bidi: plaintext; }
+.panel-head h2 { min-width: 0; }
+.stat-label,.workflow-step p,.form-body p,.history-detail p { overflow-wrap: anywhere; }
+@media(max-width:580px) {
+  html[lang=ar] .stat-label { font-size: 13px; }
+  html[lang=ar] .dashboard .history-row h3 { font-size: 14px; }
+  html[lang=ar] .status { font-size: 11px; }
+  html[lang=ar] .page-heading h1 { font-size: 25px; }
+}
+
+html[lang=en] [lang=ar] { font-family: "IBM Plex Sans Arabic", "Noto Sans Arabic", Tahoma, sans-serif; }
+html[dir=rtl] .media-grid .media-info h3,html[dir=rtl] .media-list .media-info h3{text-align:start;unicode-bidi:normal;direction:rtl}
+html[lang=ar] .media-grid .media-meta .status{font-size:12px}
+@media(max-width:580px){html[lang=ar] .media-grid .media-meta .status{font-size:11px}}

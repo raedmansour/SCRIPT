@@ -1,0 +1,62 @@
+body {
+  font-family: var(--font);
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  font-optical-sizing: auto;
+}
+h1,h2,h3,p {
+  margin: 0;
+}
+h1 {
+  font-size: 34px;
+  font-weight: 600;
+  letter-spacing: -.035em;
+  line-height: 1.2;
+}
+h2 {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -.025em;
+}
+h3 {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -.012em;
+}
+p {
+  color: var(--muted);
+}
+small {
+  font-size: 13px;
+  line-height: 1.45;
+}
+code {
+  font-family: var(--mono);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+button,input,select,textarea {
+  font: inherit;
+}
+button {
+  font-weight: 500;
+}
+strong,b {
+  font-weight: 600;
+}
+.muted {
+  color: var(--muted);
+  font-size: 13px;
+}
+.success-text {
+  color: var(--green)!important;
+}
+.error-text {
+  color: var(--red)!important;
+  font-size: 13px;
+}
+.right {
+  text-align: end;
+}

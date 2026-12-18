@@ -1,0 +1,41 @@
+# Handoff: replace the simulation, keep the UI
+
+## Primary constraint
+
+Do not redesign the approved frontend. Keep the current route structure, design tokens, shared components, spacing, typography, SVG icons, interaction patterns and screenshot reference. Small changes should be isolated to the relevant page or shared component. Make real functionality pass through the service layer and typed domain models instead of inserting server logic into JSX.
+
+## Functional product goal
+
+Independent personal Docker-hosted tool. Sonarr/Radarr provide media identity and paths; Bazarr may help detect existing subtitles. Bazarr remains responsible for downloading. SCRIPT matches local Arabic and English SRT pairs, improves existing Arabic using the English reference and surrounding context, verifies quality/timing, and automatically writes a new separate SRT using a configurable suffix (default NOIR). Preserve originals; no automatic overwrite or manual approval gate.
+
+## Replace these modules
+
+- `library.service.ts`: real read-only library discovery and subtitle pair matching. Validate mapped paths against allowed media roots. Use stable media IDs, per-file availability and language metadata. Replace illustrative title-level availability with per-episode state. No manual SRT import: Bazarr is responsible for subtitle acquisition.
+- `integration.service.ts`: backend connection checks, secure credentials, real reachable/error states. Never store API keys in browser localStorage or expose them to logs. Use backend secret storage.
+- `subtitle.service.ts`: replace simulated advance/finish with real enqueue/status/cancel APIs and immutable output metadata. The backend owns the job lifecycle and quality gates. Validate model output and never report completion unless file write and verification succeed.
+- `workspace.service.ts` + `useWorkspace.tsx`: replace local simulation reducer/persistence with real server state, typed fetches, polling or SSE, durable job IDs and server-side scheduling. Add loading, retry and actual offline/error states while keeping the existing primitives. Use persisted settings from backend; scan interval must become a real scheduler. Do not rely on browser being open.
+- `mocks/`: retain only for design testing, not production. Source poster/backdrop URLs from licensed metadata providers and cache them.
+
+## Translation policy
+
+Use natural Modern Standard Arabic. Preserve humor, sarcasm, innuendo and original profanity intensity. Keep good Arabic rather than rewriting unnecessarily. Exclude SDH descriptions, exclude PGS, SRT UTF-8 only. Keep original Arabic cue start/end timestamps as authoritative. Align English dialogue semantically with Arabic cues; handle split/merged cue correspondence safely without adopting English timing. Max two lines per cue; handle Arabic punctuation/direction carefully. Validate that source pair corresponds to the same edit/version before matching dialogue. Fail safely on missing or incompatible reference. Retain original Arabic/English files untouched. Output e.g. `Series.S01E01.ar.NOIR.srt` with sanitized name, atomic write and idempotence. Record actual output filename, model, cost, source fingerprints, validation results and failure reason. Reprocess only explicitly or according to policy, without clobbering previous valid outputs.
+
+## Proposed production architecture (not implemented)
+
+React/Vite frontend served by Docker container or reverse proxy; Python/FastAPI or equivalent local API; SQLite durable settings/jobs/history; background worker; configured AI provider and optional local model. Mount media paths with least necessary access; restrict writes to allowed output paths. Keep source files immutable, verify no traversal, use atomic outputs, avoid leaking keys and personal paths. Authentication/host exposure should be reviewed before exposing beyond local network. No account or billing UI needed for personal deployment.
+
+## QA before release
+
+First run npm install, test, typecheck and build, then browser visual and keyboard tests. Capture approved screenshots of every page, input state and confirmation. Validate actual API contracts, Docker path mapping, two-file pairing, retries, cancellation, restart recovery, missing inputs, corrupt SRT, timing mismatch, quota/rate limits, preservation and output naming. Test on a disposable media folder before real library writes. Confirm no secrets in UI storage or logs. Compare production screenshots against this reference; resolve visual drift before owner acceptance.
+
+## Localization handoff
+
+Keep the language provider above the router and workspace provider. English dictionary keys map to both locale files; use `t(key, params)` for static UI and interpolation. `display()` is restricted to legacy English mock messages, not arbitrary user data. For the production API, return stable event/error codes and structured parameters instead of English messages. Keep route/filter/provider values language-independent; never localize paths, filenames, identifiers or credentials. No tooltip component is required.
+
+## V3.3 production contracts
+Refresh library imports Sonarr/Radarr metadata and then checks local SRT pairs; per-title scan never refreshes unrelated works. Neither forces downloader activity. Retain global automation and per-title monitoring. Implement durable priority ordering, configurable worker concurrency, bounded retry/backoff, checkpoint recovery and provider failover on retryable availability/quota failures (not invalid output). The preview simulates unavailable providers and costs; production must meter actual per-request tokens and versioned pricing, account for failed/retried calls, enforce shared monthly budget with atomic reservations and never spend if budget exhausted. Record provider/model and quality results per output; prevent duplicate work by source fingerprints. Store job and usage ledger independently of removable activity history. Preserve Arabic timing exactly, validate cue boundaries, text and UTF-8 before atomically writing an output. Preserve source files and do not report success for unsafe mismatches. Export/import non-secret preferences with schema validation.
+
+## V3.4 production discovery contract
+Implement three independent triggers behind the same idempotent reconciliation service: live events (Sonarr/Radarr import/update event subscription, e.g. SignalR where supported, or webhooks), local subtitle filesystem events, and a periodic backup scan. On service startup reconcile missed events; on reconnect perform scoped reconciliation or a full scan if the event gap is unknown. Event-driven scanning must not wait for the backup interval. Debounce repeated events, wait for stable completed writes, map paths across Docker mounts, ignore generated .ar.NOIR.srt outputs as sources, check both source SRTs and deduplicate using source identity/fingerprints. Do not assume filesystem notifications are reliable on Windows-host Docker mounts. Use the backup scan to recover missed events and expose real discovery health in logs. No download requests to Bazarr/Sonarr/Radarr are required.
+
+Settings contract: scanMinutes and retryMinutes are positive integers <= 525600, with scanUnit/retryUnit (Minutes/Hours/Days) for display; concurrency is 1–4. liveDiscovery controls event processing, startupScan controls initial reconciliation, auto controls automatic queue admission. Existing monitoring and duplicate protection remain independent. Persist scheduler state and job retries server-side; use bounded retry/backoff respecting vendor Retry-After, do not blindly retry quota exhaustion; budget and failover policies from V3.3 remain mandatory. Preview-only subtitle-arrival button must be removed from production. Production filesystem/media events, API calls, startup recovery, and output validation require real integration tests.
