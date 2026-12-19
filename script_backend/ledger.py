@@ -44,6 +44,14 @@ def pricing(data):
                    tuple(data.get('peak_weekdays',())),tuple(tuple(window) for window in data.get('peak_windows_utc',())))
 
 
+CACHE_LIMIT=256*1024*1024
+
+
+def require_billing_continuity(connection,metered):
+    if metered and setting(connection,'restore_billing_hold')==now()[:7]:
+        raise EngineError(ErrorCode.BUDGET,'Metered work is held for this billing month after an unverified restoration.')
+
+
 class DurableLedger:
     def __init__(self, database, cipher):
         self.db = database
@@ -67,9 +75,10 @@ class DurableLedger:
             job = connection.execute('SELECT id,state,command,authorization,snapshot FROM jobs WHERE id=?',(job_id,)).fetchone()
             if not job or job['state']!='processing' or not is_dispatchable(connection,job):
                 raise EngineError(ErrorCode.CANCELLED,'Job is no longer dispatchable.')
+            require_billing_continuity(connection,metered)
             self.check_cooldown(connection,provider_id)
             size = connection.execute('SELECT coalesce(sum(length(data)),0) FROM batches').fetchone()[0]
-            if size >= 256*1024*1024:
+            if size >= CACHE_LIMIT:
                 raise EngineError(ErrorCode.OUTPUT,'Private batch storage limit reached.')
             ledger = self.load(connection, 'WHERE job_id=? OR timestamp>=?', (job_id, now()[:7]))
             current = budget(setting(connection, 'budget'))
@@ -93,6 +102,7 @@ class DurableLedger:
             job=connection.execute('SELECT id,state,command,authorization,snapshot FROM jobs WHERE id=?',(reservation.job_id,)).fetchone()
             if not job or job['state']!='processing' or not is_dispatchable(connection,job):
                 raise EngineError(ErrorCode.CANCELLED,'Job is no longer dispatchable.')
+            require_billing_continuity(connection,reservation.metered)
             self.check_cooldown(connection,reservation.provider_id)
 
     def release_unsent(self, reservation):

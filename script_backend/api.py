@@ -16,15 +16,17 @@ from fastapi.responses import Response
 from hashlib import sha256
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.exceptions import HTTPException
+from starlette.concurrency import run_in_threadpool
 from script_engine.errors import EngineError, Cancellation
 from script_engine.accounting import Money
 from .contracts import Login, Preferences, Mode, Budget, Provider, ProviderDraft, ProviderView, EngineSettings, Credential, Active, Price, BillingEvidence, Admission, Action, JobView, UsageView, ErrorEnvelope
-from .db import encode, decode, now
+from .db import encode, decode, now, setting
 from .security import Config
 from .service import Service, fail
 from .jobs import JobManager
 from .accounts import Accounts, SESSION_COOKIE
 from .contracts import AccountLogin, AccountSetup, AccountChange
+from .backups import MAX_ARCHIVE,MAX_LEGACY_BODY
 
 
 def json_data(value):
@@ -44,11 +46,11 @@ class BodyLimit:
     async def __call__(self, scope, receive, send):
         if scope['type']!='http':
             return await self.app(scope,receive,send)
-        limit=180_000_000 if scope.get("path")=="/api/v1/backups/restore" else 14_000_000 if '/upload/' in scope.get('path','') and scope.get('path','').startswith('/api/v1/library/files/') else self.limit
+        limit=14_000_000 if '/upload/' in scope.get('path','') and scope.get('path','').startswith('/api/v1/library/files/') else self.limit
         size = 0
         messages = []
         started = False
-        if scope['method'] in ('POST','PUT','PATCH','DELETE'):
+        if scope['method'] in ('POST','PUT','PATCH','DELETE') and scope.get('path')!='/api/v1/backups/restore':
             while True:
                 message = await receive()
                 if message['type']=='http.disconnect':
@@ -112,32 +114,35 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
     app = FastAPI(title='SCRIPT Backend',version='1.0.0',lifespan=lifespan,
                   responses={code:{'model':ErrorEnvelope} for code in (400,401,403,404,409,413,422,500,503)})
     app.add_middleware(BodyLimit)
-    # Only restoration requires an exclusive request window. Drain any
-    # in-flight authenticated requests before its database replacement.
     condition=asyncio.Condition()
+    restore_transfer=asyncio.Lock()
     active_requests=0
     restoring=False
+
     @app.middleware('http')
     async def restore_gate(request,call_next):
-        nonlocal active_requests,restoring
-        exclusive=request.url.path=='/api/v1/backups/restore' and request.method=='POST'
+        nonlocal active_requests
+        restore_request=request.url.path=='/api/v1/backups/restore' and request.method=='POST'
         async with condition:
             if restoring:
                 return problem('storage_unavailable',503)
-            if exclusive:
-                restoring=True
-                await condition.wait_for(lambda: active_requests==0)
-            else:
+            if not restore_request:
                 active_requests+=1
         try:
+            # Authenticate before reading or allocating a potentially large
+            # archive, and before entering any restoration lock.
+            if restore_request:
+                try:
+                    await run_in_threadpool(owner,request,await bearer(request))
+                except EngineError as exc:
+                    code=str(exc.code)
+                    return problem(code,401 if code in ('authentication_required','invalid_credentials') else 403)
             return await call_next(request)
         finally:
-            async with condition:
-                if exclusive:
-                    restoring=False
-                else:
+            if not restore_request:
+                async with condition:
                     active_requests-=1
-                condition.notify_all()
+                    condition.notify_all()
 
     app.state.service,app.state.manager = service,manager
     app.state.automation,app.state.catalog = automation,catalog
@@ -459,12 +464,14 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
         password: SecretStr
 
     class BackupRestore(BackupPassword):
-        data: str=Field(max_length=179000000)
+        data: str=Field(max_length=MAX_LEGACY_BODY)
         confirmed: Literal[True]
 
     @protected.get('/backups')
     def backup_status():
-        return automation.backups.status()
+        with service.db.transaction() as connection:
+            hold=setting(connection,'restore_billing_hold')==now()[:7]
+        return {**automation.backups.status(),'max_archive_bytes':MAX_ARCHIVE,'billing_hold':hold}
 
     @protected.put('/backups')
     def backup_settings(body:BackupSettings):
@@ -476,13 +483,53 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
         return Response(data,media_type='application/octet-stream',headers={'Content-Disposition':'attachment; filename=SCRIPT-portable.scriptbackup'})
 
     @protected.post('/backups/restore')
-    def backup_restore(body:BackupRestore):
-        try:
-            data=b64decode(body.data,validate=True)
-        except ValueError:
-            fail('invalid_backup')
-        automation.backups.restore(data,body.password.get_secret_value(),manager,automation,background)
-        return {'restored':True}
+    async def backup_restore(request:Request):
+        nonlocal restoring
+        if restore_transfer.locked():
+            return problem('storage_unavailable',503)
+        async with restore_transfer:
+            binary=request.headers.get('content-type','').split(';')[0]=='application/octet-stream'
+            limit=MAX_ARCHIVE if binary else MAX_LEGACY_BODY
+            data=bytearray()
+            try:
+                async with asyncio.timeout(300):
+                    async for chunk in request.stream():
+                        if len(data)+len(chunk)>limit:
+                            return problem('request_too_large',413)
+                        data.extend(chunk)
+                if binary:
+                    if request.headers.get('x-script-restore-confirmed')!='1':
+                        fail('invalid_backup')
+                    password=b64decode(request.headers.get('x-script-backup-password',''),validate=True).decode('utf8')
+                    contents=bytes(data)
+                else:
+                    body=BackupRestore.model_validate_json(data)
+                    password=body.password.get_secret_value()
+                    contents=b64decode(body.data,validate=True)
+                del data
+            except (ValueError,UnicodeError,TimeoutError):
+                fail('invalid_backup')
+            # A valid archive can be decrypted and checked while the existing
+            # application remains available. Only replacement is exclusive.
+            staging=automation.backups.stage(contents,password)
+            staged=await run_in_threadpool(staging.__enter__)
+            del contents
+            try:
+                async with condition:
+                    restoring=True
+                try:
+                    async with condition:
+                        await condition.wait_for(lambda:active_requests==0)
+                    # A session may have been revoked during upload or validation.
+                    await run_in_threadpool(owner,request,await bearer(request))
+                    await run_in_threadpool(automation.backups.restore_staged,*staged,manager,automation,background)
+                finally:
+                    async with condition:
+                        restoring=False
+                        condition.notify_all()
+            finally:
+                await run_in_threadpool(staging.__exit__,None,None,None)
+            return {'restored':True}
 
     attach(protected,catalog,automation)
     attach_automation(protected,public,automation,owner,manager)

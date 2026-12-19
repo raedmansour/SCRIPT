@@ -173,6 +173,17 @@ def _edges(arabic,english,scale,offset):
     return tuple(result)
 
 
+
+def same_playback_timing(candidate: Subtitle, reference: Subtitle) -> bool:
+    """Compare two local tracks on the media clock without inferring a retiming."""
+    a,e=candidate.cues,reference.cues
+    if [(c.start_ms,c.end_ms) for c in a]==[(c.start_ms,c.end_ms) for c in e]:
+        return True
+    edges=_edges(a,e,1.,0.)
+    coverage=min(len({edge.arabic_id for edge in edges})/len(a),
+                 len({edge.english_id for edge in edges})/len(e))
+    return coverage>=.70 and _score([q.start_ms for q in a],[q.start_ms for q in e],1.,0.)>=.30
+
 def _groups(arabic,english,edges):
     a_to_e=defaultdict(list);e_to_a=defaultdict(list)
     for edge in edges:a_to_e[edge.arabic_id].append(edge.english_id);e_to_a[edge.english_id].append(edge.arabic_id)

@@ -43,8 +43,6 @@ def sidecar_signature(media,entries):
     relevant={}
     entries,_=associated_sidecars(media,entries)
     for path in entries:
-        if path.suffix.lower() not in FORMATS or not path.stem.casefold().startswith(media.stem.casefold()+'.'):
-            continue
         try:
             info=path.lstat()
         except OSError:
@@ -124,7 +122,7 @@ class Discovery:
                 # Reconnection, mapping, source selection and output-policy changes
                 # start a fresh observation context rather than authorizing backlog.
                 context=fingerprint({'media':media_key,'url':row['url'],'mappings':decode(row['mappings']),
-                    'catalog_verified':row['integration_status']=='synchronized','choices':choices.get(id,{}),'suffix':suffix,'known_suffixes':suffixes,'adoptions':adoptions.get(id,[]),'recovery_version':1})
+                    'catalog_verified':row['integration_status']=='synchronized','choices':choices.get(id,{}),'suffix':suffix,'known_suffixes':suffixes,'adoptions':adoptions.get(id,[]),'recovery_version':2})
                 if media.parent not in dirs:
                     dirs[media.parent]=directory_entries(media.parent)
                 entries=dirs[media.parent]
@@ -191,6 +189,9 @@ class Discovery:
                 seen=c.execute('SELECT 1 FROM discovery_seen WHERE file_id=? AND media_identity=?',(id,media_key)).fetchone()
                 c.execute('UPDATE media_files SET state=?,pair=?,subtitles=? WHERE id=?',(state,encode(pair),encode(subtitles),id))
                 c.execute('INSERT INTO discovery_files(file_id,context,signature,state,epoch,observed_at) VALUES (?,?,?,?,?,?) ON CONFLICT(file_id) DO UPDATE SET context=excluded.context,signature=excluded.signature,state=excluded.state,epoch=excluded.epoch,observed_at=excluded.observed_at,pending_signature=NULL,pending_at=NULL,pending_origin=NULL,pending_epoch=NULL,pending_evidence=NULL',(id,context,signature,state,current_epoch,stamp))
+                for candidate in subtitles:
+                    if candidate.get('adopted') and candidate['valid']:
+                        c.execute('UPDATE subtitle_adoptions SET name=? WHERE file_id=? AND digest=?',(candidate['name'],id,candidate['digest']))
                 for category in choices.get(id,{}):
                     manual=next((r for r in subtitles if r.get('manual_selected') and ('enhanced' if r['enhanced'] else r['language'])==category),None)
                     if manual:

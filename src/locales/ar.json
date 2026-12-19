@@ -858,5 +858,10 @@
   "Subtitle is empty or exceeds the input size limit.": "ملف الترجمة فارغ أو يتجاوز الحد المسموح.",
   "Subtitle must be UTF-8 encoded.": "يجب ترميز الملف بصيغة UTF-8.",
   "Path outside trusted roots or unsafe file.": "مسار غير موثوق أو ملف غير آمن.",
-  "Adopt existing enhanced subtitle": "اعتماد ترجمة محسّنة موجودة"
+  "Adopt existing enhanced subtitle": "اعتماد ترجمة محسّنة موجودة",
+  "backup_failed": "فشل النسخ الاحتياطي التلقائي؛ ستتم إعادة المحاولة.",
+  "Locally valid · timing unchecked": "صالحة محليًا · التوقيت غير مؤكد",
+  "Enhanced subtitle timing is incompatible with local references.": "توقيت الترجمة المحسّنة لا يطابق المراجع المحلية.",
+  "Ambiguous adopted subtitle identity.": "تعذر تحديد الترجمة المعتمدة بشكل فريد.",
+  "Restored spending history is incomplete; metered processing is held until the next UTC month.": "سجل الإنفاق المستعاد غير مكتمل؛ تتوقف المعالجة المدفوعة حتى بداية الشهر التالي بالتوقيت العالمي."
 }

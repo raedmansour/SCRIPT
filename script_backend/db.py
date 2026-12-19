@@ -141,6 +141,10 @@ MIGRATIONS = (
     CREATE TABLE subtitle_adoptions (file_id TEXT NOT NULL REFERENCES media_files(id), name TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(file_id,digest));
     INSERT INTO settings VALUES ('backup','{"enabled":true,"interval_days":7,"last_success":null}');
     """,
+    """
+    INSERT INTO settings VALUES ('restore_billing_hold','null');
+    UPDATE settings SET value=json_set(value,'$.last_error',null,'$.retry_at',null) WHERE name='backup';
+    """,
 )
 
 

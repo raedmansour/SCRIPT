@@ -3,8 +3,8 @@ from pathlib import Path
 import re
 from script_engine.subtitles import read_srt, validate_languages, validate_language
 from script_engine.errors import EngineError
-from script_engine.alignment import analyze, PairEvidence
-from script_engine.storage import fingerprint
+from script_engine.alignment import analyze, PairEvidence, same_playback_timing
+from script_engine.storage import fingerprint, output_name
 from .files import checked_path, file_hash
 from .media_client import safe_local
 
@@ -13,20 +13,64 @@ FORMATS={'.srt','.ass','.ssa','.vtt','.sub','.sup','.idx'}
 MEDIA_EXTENSIONS={'.mkv','.mp4','.avi','.mov','.wmv','.m4v','.ts','.webm','.mpg','.mpeg','.m2ts','.rmvb'}
 
 
+_OUTPUT_TAIL=re.compile(r'\.ar\.([a-z0-9][a-z0-9_-]{0,31})(?:\.(\d+))?\.srt$',re.I)
+
+
 def associated_sidecars(media,entries):
-    """Associate a sidecar with the longest existing media stem in its folder."""
+    """Associate normal and deterministically shortened publications with media."""
     stem=media.stem.casefold()
-    media_stems={p.stem.casefold() for p in entries if p.suffix.lower() in MEDIA_EXTENSIONS}
-    same_stem=sum(1 for p in entries if p.suffix.lower() in MEDIA_EXTENSIONS and p.stem.casefold()==stem)>1
+    media_files=[p for p in entries if p.suffix.lower() in MEDIA_EXTENSIONS]
+    media_stems={p.stem.casefold() for p in media_files}
+    same_stem=sum(p.stem.casefold()==stem for p in media_files)>1
     matched=[]
     for path in entries:
-        if path.suffix.lower() not in FORMATS or not path.stem.casefold().startswith(stem+'.'):
+        if path.suffix.lower() not in FORMATS:
             continue
         possible=path.stem.casefold().split('.')
-        owner=next(('.'.join(possible[:i]) for i in range(len(possible)-1,0,-1) if '.'.join(possible[:i]) in media_stems),stem)
-        if owner==stem:
+        owner=next(('.'.join(possible[:i]) for i in range(len(possible)-1,0,-1) if '.'.join(possible[:i]) in media_stems),None)
+        if owner is not None:
+            if owner==stem:
+                matched.append(path)
+            continue
+        # Long versioned outputs can lose their original full basename.
+        tail=_OUTPUT_TAIL.search(path.name)
+        if not tail or not re.search(r'-[a-f0-9]{10}\.ar\.',path.name,re.I):
+            continue
+        suffix,number=tail.groups()
+        if number and (len(number)>5 or not 2<=int(number)<=10000):
+            continue
+        version=int(number or 1)
+        owners=set()
+        for video in media_files:
+            sources=[video.with_suffix('.ar.srt')]
+            sources.extend(p for p in entries if p.suffix.lower()=='.srt' and p.stem.casefold().startswith(video.stem.casefold()+'.') and p!=path)
+            for source in sources:
+                if output_name(source,suffix,version).casefold()==path.name.casefold():
+                    owners.add(video.stem.casefold())
+                    break
+        if owners=={stem}:
             matched.append(path)
     return matched,same_stem
+
+
+def subtitle_tokens(media,path):
+    if path.stem.casefold().startswith(media.stem.casefold()+'.'):
+        return path.stem[len(media.stem)+1:].casefold().split('.')
+    tail=_OUTPUT_TAIL.search(path.name)
+    return ['ar',tail.group(1).casefold()]+([tail.group(2)] if tail.group(2) else [])
+
+
+def enhanced_timing(candidate,candidates,parsed_files,*,exclude=None):
+    """A compatible local source corroborates playback; otherwise retain structural evidence."""
+    references=[r for r in candidates if r['name']!=exclude and r['valid'] and not r['enhanced'] and not r['forced'] and r['language'] in ('ar','en')]
+    if not references:
+        return 'structural-only'
+    # Prefer Arabic-authoritative timing but accept an independently compatible
+    # English source, including when the original Arabic track is missing.
+    chosen=[r for r in references if r.get('selected') or r.get('manual_selected')]
+    if any(same_playback_timing(candidate,parsed_files[r['name']]) for r in chosen or references):
+        return 'reference'
+    raise EngineError('incompatible_subtitles','Enhanced subtitle timing is incompatible with local references.')
 
 
 def discover(media, roots, suffix, receipts, entries=None, *, choices=None, known_suffixes=(), adopted=()):
@@ -38,9 +82,7 @@ def discover(media, roots, suffix, receipts, entries=None, *, choices=None, know
         entries=list(media.parent.iterdir())
     entries,shared_stem=associated_sidecars(media,entries)
     for path in sorted(entries,key=lambda p:p.name.casefold()):
-        if path.suffix.lower() not in FORMATS or not path.stem.casefold().startswith(stem.casefold()+'.'):
-            continue
-        tokens=path.stem[len(stem)+1:].casefold().split('.')
+        tokens=subtitle_tokens(media,path)
         tags=[part for token in tokens for part in re.split('[-_]',token)]
         language=next((LANG[t] for t in tags if t in LANG),None)
         enhanced=language=='ar' and (any(s in tokens for s in {suffix.casefold(),'noir',*known_suffixes}) or str(path) in receipts)
@@ -68,11 +110,15 @@ def discover(media, roots, suffix, receipts, entries=None, *, choices=None, know
     for adoption in adopted:
         matches=[r for r in candidates if r['valid'] and r['language']=='ar' and r['digest']==adoption['digest'] and r['name']==adoption['name']]
         if not matches:
-            # For renamed known enhanced files, retain adoption identity.
-            matches=[r for r in candidates if r['valid'] and r['enhanced'] and r['digest']==adoption['digest']]
+            # Reconcile a renamed adoption only with unique fingerprint evidence.
+            matches=[r for r in candidates if r['valid'] and r['language']=='ar' and not r['forced'] and r['digest']==adoption['digest']]
         if len(matches)==1:
             matches[0]['enhanced']=True
             matches[0]['adopted']=True
+        elif len(matches)>1:
+            for row in matches:
+                if not row['enhanced']:
+                    row.update(enhanced=True,valid=False,reason='Ambiguous adopted subtitle identity.')
     selected={}
     ambiguous=False
     for lang in ('ar','en'):
@@ -114,10 +160,17 @@ def discover(media, roots, suffix, receipts, entries=None, *, choices=None, know
                   'arabic_hash':ar.sha256,'english_hash':en.sha256}
         except (EngineError,OSError):
             state='incompatible'
+    for item in selected.values():
+        item['selected']=True
     outputs=[]
     for item in candidates:
         if not item['enhanced']:
             continue
+        if item['valid']:
+            try:
+                item['timing_evidence']=enhanced_timing(parsed_files[item['name']],candidates,parsed_files,exclude=item['name'])
+            except EngineError as exc:
+                item.update(valid=False,reason=str(exc))
         if not item['valid']:
             item['output_status']='invalid'
             continue

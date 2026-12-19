@@ -38,7 +38,7 @@ function MediaFolders(){
 }
 function BackupSettings(){
  const {t,date}=useI18n();
- const state=useRemote(()=>api<{enabled:boolean;interval_days:number;last_success:string|null}>('/backups'),'backup-settings');
+ const state=useRemote(()=>api<{enabled:boolean;interval_days:number;last_success:string|null;last_error?:string|null;max_archive_bytes:number;billing_hold?:boolean}>('/backups'),'backup-settings');
  const [password,setPassword]=useState(''),[file,setFile]=useState<File|null>(null),[mode,setMode]=useState<'export'|'restore'|null>(null);
  const action=useAction(state.refresh);
  const close=()=>{setMode(null);setPassword('');setFile(null)};
@@ -48,9 +48,11 @@ function BackupSettings(){
      if(!response.ok)throw new ApiError('invalid_backup',response.status);
      const url=URL.createObjectURL(await response.blob());const link=document.createElement('a');link.href=url;link.download='SCRIPT-'+new Date().toISOString().slice(0,10)+'.scriptbackup';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
    }else if(file){
-     if(file.size>128*1024*1024)throw new ApiError('invalid_backup',400);
-     const data=await new Promise<string>((resolve,reject)=>{const reader=new FileReader();reader.onerror=reject;reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.readAsDataURL(file)});
-     await api('/backups/restore','POST',{data,password,confirmed:true});window.location.reload();
+     if(file.size>(state.data?.max_archive_bytes||128*1024*1024))throw new ApiError('invalid_backup',400);
+     const encodedPassword=btoa(String.fromCharCode(...new TextEncoder().encode(password)));
+     const response=await fetch('/api/v1/backups/restore',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/octet-stream','X-Script-Request':'1','X-Script-Restore-Confirmed':'1','X-Script-Backup-Password':encodedPassword},body:file});
+     if(!response.ok){const error=await response.json().catch(()=>null);throw new ApiError(error?.error?.code||'invalid_backup',response.status)}
+     window.location.reload();
    }
    close();return true;
  };
@@ -59,7 +61,8 @@ function BackupSettings(){
    <Notice error={state.error} loading={!value}/>
    {value&&<><Field label={t('Automatic Backup')}><Switch label={t('Automatic Backup')} checked={value.enabled} onChange={enabled=>void action.run(()=>api('/backups','PUT',{enabled,interval_days:value.interval_days}))}/></Field>
    <Field label={t('Backup interval')}><select aria-label={t('Backup interval')} value={value.interval_days} onChange={e=>void action.run(()=>api('/backups','PUT',{enabled:value.enabled,interval_days:Number(e.target.value)}))}>{Array.from(new Set([1,7,14,30,value.interval_days])).sort((a,b)=>a-b).map(n=><option key={n} value={n}>{n} {t('Days')}</option>)}</select></Field>
-   <Field label={t('Last Backup')}><span>{value.last_success?date(value.last_success):t('Unknown')}</span></Field></>}
+   <Field label={t('Last Backup')}><span>{value.last_success?date(value.last_success):t('Unknown')}{value.last_error&&<small className="muted"> · {t(value.last_error)}</small>}</span></Field></>}
+   {value?.billing_hold&&<p className="muted">{t('Restored spending history is incomplete; metered processing is held until the next UTC month.')}</p>}
    <div className="form-actions"><Button onClick={()=>setMode('export')}>{t('Create Backup')}</Button><Button onClick={()=>setMode('restore')}>{t('Restore Backup')}</Button></div>
    <Dialog open={mode!==null} onChange={open=>{if(!open&&!action.busy)close()}} title={t(mode==='restore'?'Restore Backup':'Create Backup')} description={t(mode==='restore'?'Replace current application data with the selected backup. You will sign in again.':'Use a password to protect the portable backup.')}>
      <div className="form-body">{mode==='restore'&&<Input label={t('Backup file')} type="file" accept=".scriptbackup" onChange={e=>setFile(e.target.files?.[0]||null)}/>}<Input label={t('Backup password')} type="password" value={password} onChange={e=>setPassword(e.target.value)} autoComplete="off"/></div>

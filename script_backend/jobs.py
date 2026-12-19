@@ -385,6 +385,8 @@ class JobManager:
                     fail('legacy_pipeline_retired')
                 auth = decode(row['authorization'])
                 snap = decode(row['snapshot'])
+                from .ledger import require_billing_continuity
+                require_billing_continuity(connection,snap['provider']['metered'])
                 uncertain = connection.execute('SELECT 1 FROM usage WHERE job_id=? AND (uncertain=1 OR record IS NULL)',(id,)).fetchone()
                 if uncertain and snap['provider']['metered'] and not allow_uncertain:
                     fail('uncertain_charge_authorization')

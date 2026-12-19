@@ -505,6 +505,12 @@ class Automation:
                          and (r['language']=='ar' if language=='enhanced' else not r['enhanced'] and r['language']==language)]
                 if len(matches)!=1:
                     fail('invalid_subtitle_selection')
+                if language=='enhanced' and not matches[0]['enhanced']:
+                    from .media_subtitles import enhanced_timing
+                    from .files import checked_path
+                    from script_engine.subtitles import read_srt
+                    parsed={r['name']:read_srt(checked_path(media.parent/r['name'],self.service.config.input_roots)) for r in candidates if r['valid'] and not r['enhanced'] and not r['forced'] and r['language'] in ('ar','en')}
+                    enhanced_timing(parsed[name],candidates,parsed,exclude=name)
             with self.db.transaction(True) as c:
                 if name is None:
                     c.execute('DELETE FROM subtitle_choices WHERE file_id=? AND language=?',(file_id,language))
@@ -518,7 +524,7 @@ class Automation:
                 return {'file_id':file_id,'state':row['state'],'pair':decode(row['pair']),'subtitles':decode(row['subtitles'])}
 
     def upload(self,file_id,language,filename,data):
-        from .media_subtitles import associated_sidecars
+        from .media_subtitles import associated_sidecars,enhanced_timing
         from .files import checked_path
         from script_engine.subtitles import parse_srt,validate_language,read_srt
         from script_engine.alignment import analyze,PairEvidence
@@ -534,13 +540,17 @@ class Automation:
             entries=list(directory.iterdir())
             if associated_sidecars(media,entries)[1]:
                 fail('invalid_subtitle_selection')
-            if language!='enhanced':
-                _,_,candidates=self.catalog.inspect_local(file_id,media,entries,options)
+            _,_,candidates=self.catalog.inspect_local(file_id,media,entries,options)
+            if language=='enhanced':
+                references={r['name']:read_srt(checked_path(directory/r['name'],self.service.config.input_roots)) for r in candidates if r['valid'] and not r['enhanced'] and not r['forced'] and r['language'] in ('ar','en')}
+                enhanced_timing(parsed,candidates,references)
+            else:
                 other=next((r for r in candidates if r.get('selected') and not r['enhanced'] and r['language']!=language),None)
                 if other:
                     reference=read_srt(checked_path(directory/other['name'],self.service.config.input_roots))
                     analyze(parsed if language=='ar' else reference,reference if language=='ar' else parsed,PairEvidence(True))
             temp=None
+            published=None
             try:
                 with tempfile.NamedTemporaryFile(dir=directory,prefix='.script-output-',delete=False) as f:
                     temp=Path(f.name);f.write(data);f.flush();os.fsync(f.fileno())
@@ -551,8 +561,14 @@ class Automation:
                         name=f"{media.stem}.{language}.custom"+('' if version==1 else f'.{version}')+'.srt'
                     if len(name.encode('utf8'))>255:
                         fail('invalid_subtitle_selection')
+                    target=directory/name
+                    matched,ambiguous=associated_sidecars(media,[*entries,target])
+                    if ambiguous or target not in matched:
+                        fail('invalid_subtitle_selection')
                     try:
-                        _publish_no_replace(temp,directory/name)
+                        identity=temp.stat()
+                        _publish_no_replace(temp,target)
+                        published=(target,identity.st_dev,identity.st_ino)
                         break
                     except FileExistsError:
                         continue
@@ -561,7 +577,33 @@ class Automation:
             finally:
                 if temp:
                     temp.unlink(missing_ok=True)
-            return self.select(file_id,language,name,parsed.sha256)
+            try:
+                result=self.select(file_id,language,name,parsed.sha256)
+                if not any(r['name']==name and r.get('manual_selected') and r['valid'] for r in result['subtitles']):
+                    fail('invalid_subtitle_selection')
+                return result
+            except Exception:
+                # Undo only the file just created, never a concurrent replacement.
+                if published:
+                    target,device,inode=published
+                    try:
+                        info=target.lstat()
+                        if (info.st_dev,info.st_ino)==(device,inode):
+                            target.unlink()
+                    except FileNotFoundError:
+                        pass
+                with self.db.transaction(True) as c:
+                    c.execute('DELETE FROM subtitle_choices WHERE file_id=? AND language=?',(file_id,language))
+                    previous=options[2].get(file_id,{}).get(language)
+                    if previous:
+                        c.execute('INSERT INTO subtitle_choices VALUES (?,?,?,?)',(file_id,language,previous['name'],previous['digest']))
+                    if language=='enhanced':
+                        c.execute('DELETE FROM subtitle_adoptions WHERE file_id=? AND digest=?',(file_id,parsed.sha256))
+                        for adoption in options[4].get(file_id,[]):
+                            if adoption['digest']==parsed.sha256:
+                                c.execute('INSERT INTO subtitle_adoptions VALUES (?,?,?)',(file_id,adoption['name'],adoption['digest']))
+                self.discovery.reconcile([file_id],origin='selection',force=True)
+                raise
 
     def history(self,offset,limit,admissions=False):
         with self.db.transaction() as c:

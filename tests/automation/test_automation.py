@@ -401,6 +401,115 @@ class AutomationTests(TestCase):
         self.assertEqual(self.manager.list(),[])
         self.assertEqual(self.ai.requests,[])
 
+    def test_i1_incompatible_enhanced_cannot_complete_or_upload(self):
+        from tests.engine.fixtures import srt
+        from script_backend.media_subtitles import discover
+        self.ready('Show');self.sync()
+        file_id='sonarr:file:20'
+        wrong=srt([(1,3600000,3602000,'هذا ملف مختلف')])
+        output=self.media/'Show.ar.NOIR.srt'
+        output.write_bytes(wrong);self.observe(file_id)
+        self.assertEqual(self.state(),'output-unverified')
+        row=next(r for r in self.catalog.detail('sonarr:item:10')['files'][0]['subtitles'] if r['name']==output.name)
+        self.assertFalse(row['valid'])
+        before=set(self.media.iterdir())
+        with self.assertRaises(EngineError):
+            self.automation.upload(file_id,'enhanced','foreign.srt',wrong)
+        self.assertEqual(before,set(self.media.iterdir()))
+        output.unlink()
+        self.add('Show','ar','ar.NOIR.2')
+        self.observe(file_id)
+        self.assertEqual(self.state(),'already-enhanced')
+        self.assertEqual(self.ai.requests,[])
+
+    def test_i2_renamed_non_noir_adoption_persists(self):
+        self.ready('Show');self.sync()
+        path=self.add('Show','ar','ar.owner')
+        path.write_bytes(path.read_bytes().replace('عبارة'.encode(),'جملة'.encode()))
+        file_id='sonarr:file:20'
+        self.observe(file_id)
+        from script_engine.subtitles import read_srt
+        digest=read_srt(path).sha256
+        self.automation.select(file_id,'enhanced',path.name,digest)
+        renamed=self.media/'Show.ar.owner-renamed.srt';path.rename(renamed)
+        self.observe(file_id)
+        self.assertEqual(self.state(),'already-enhanced')
+        self.restart()
+        detail=self.catalog.detail('sonarr:item:10')['files'][0]
+        self.assertEqual(detail['choices']['enhanced']['name'],renamed.name)
+        self.assertTrue(next(r for r in detail['subtitles'] if r['name']==renamed.name)['enhanced'])
+        with self.service.db.transaction() as db:
+            self.assertEqual(db.execute('SELECT name FROM subtitle_adoptions WHERE file_id=? AND digest=?',(file_id,digest)).fetchone()[0],renamed.name)
+        self.assertEqual(self.ai.requests,[])
+
+    def test_i3_shortened_publication_upload_and_failure_cleanup(self):
+        from script_engine.storage import output_name
+        from script_engine.subtitles import read_srt
+        from unittest.mock import patch
+        ar,en=self.ready('Show');self.sync()
+        stem='Z'*225
+        data=ar.read_bytes()
+        for old in ('Show.mkv','Show.ar.srt','Show.en.srt'):
+            (self.media/old).rename(self.media/(stem+old[4:]))
+        file_id='sonarr:file:20'
+        with self.service.db.transaction(True) as db:
+            db.execute('UPDATE media_files SET path=? WHERE id=?',('/media/'+stem+'.mkv',file_id))
+        name=output_name(self.media/(stem+'.ar.srt'),'NOIR')
+        result=self.automation.upload(file_id,'enhanced','external.srt',data)
+        self.assertEqual(result['state'],'already-enhanced')
+        self.assertTrue((self.media/name).exists())
+        self.assertEqual(self.catalog.detail('sonarr:item:10')['files'][0]['choices']['enhanced']['name'],name)
+        before=set(self.media.iterdir())
+        with patch.object(self.automation,'select',side_effect=EngineError('invalid_subtitle_selection','Fixture failure')):
+            with self.assertRaises(EngineError):
+                self.automation.upload(file_id,'enhanced','external.srt',data)
+        self.assertEqual(before,set(self.media.iterdir()))
+        self.assertEqual(self.catalog.detail('sonarr:item:10')['files'][0]['choices']['enhanced']['name'],name)
+        from script_engine.storage import OutputDirectory
+        from script_engine.errors import Cancellation
+        source=read_srt(self.media/(stem+'.ar.srt'))
+        english=read_srt(self.media/(stem+'.en.srt'))
+        receipt=OutputDirectory(self.media).publish(source.cues,source,english,'NOIR','fixture',True,Cancellation())
+        self.automation.discovery.reconcile([file_id],origin='selection',force=True)
+        self.assertTrue(any(r['name']==receipt.path.name and r['valid'] for r in self.catalog.detail('sonarr:item:10')['files'][0]['subtitles']))
+        self.assertEqual(self.ai.requests,[])
+
+    def test_i4_deleted_last_output_exposes_explicit_reprocess(self):
+        self.ready('Show');self.sync()
+        job=self.admit(self.request('i4-first'))['accepted'][0]['job_id']
+        self.manager.claim();self.manager.run(job);self.observe('sonarr:file:20')
+        (self.media/'Show.ar.NOIR.srt').unlink();self.observe('sonarr:file:20')
+        detail=self.catalog.detail('sonarr:item:10')
+        self.assertEqual(detail['state'],'ready')
+        self.assertTrue(detail['files'][0]['requires_reprocess'])
+        self.assertFalse(self.admit(self.request('i4-normal'))['accepted'])
+        self.assertTrue(self.admit(self.request('i4-explicit',reprocess=True))['accepted'])
+
+    def test_c1_older_backup_retains_monthly_guard_and_job_after_restart(self):
+        from script_backend.ledger import DurableLedger,pricing,budget
+        from script_engine.accounting import Tokens
+        from script_backend.db import decode
+        self.ready('Show');self.sync();self.price()
+        self.service.set_budget({'currency':'USD','job':None,'monthly':'2'})
+        backup=self.automation.backups
+        older=backup.portable('fixture-backup-password')
+        job=self.admit(self.request('c1-first'))['accepted'][0]['job_id']
+        self.manager.claim();self.manager.run(job)
+        with self.service.db.transaction() as db:
+            cost=sum(r.guard_cost.amount for r in DurableLedger.load(db).records())
+            self.assertGreater(cost,0)
+        backup.restore(older,'fixture-backup-password',self.manager,self.automation,False)
+        self.restart()
+        with self.service.db.transaction() as db:
+            ledger=DurableLedger.load(db)
+            self.assertEqual(sum(r.guard_cost.amount for r in ledger.records()),cost)
+            self.assertEqual(db.execute('SELECT count(*) FROM usage').fetchone()[0],1)
+            self.assertEqual(db.execute('SELECT state FROM jobs WHERE id=?',(job,)).fetchone()[0],'completed')
+            rate=pricing(decode(db.execute("SELECT value FROM pricing WHERE provider_id='fixture'").fetchone()[0]))
+            with self.assertRaises(EngineError):
+                ledger.reserve('new-fixture','fixture','fixture-model',Tokens(input=1999900,output=0),rate,budget(setting(db,'budget')),metered=True)
+            self.assertEqual(setting(db,'preferences')['mode'],'manual')
+
     def test_backlog_mode_switch_restart_and_manual_scan(self):
         self.ready('Show')
         self.sync()

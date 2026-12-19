@@ -57,6 +57,43 @@ class ContextualQualityTests(unittest.TestCase):
         with self.assertRaises(EngineError):
             validate_response(json.dumps({'cues':[{'id':'2','decision':'keep','text':''}]}),batch,opts)
 
+    def test_q1_contextual_semantic_regressions_offline(self):
+        # Representative exchanges identified in the 07.01 report. Responses
+        # are deliberately authored fixture decisions, never model results.
+        examples=[
+            ('No fucking way.','مستحيل','translate','مستحيل بحق الجحيم.'),
+            ('But somebody forgot to tell the Man.','لكن الحكومة لا تفعل ذلك','translate','لكن أحدهم نسي إخبار أصحاب السلطة.'),
+            ("You're so left-brained.",'أنت أحمق جداً','translate','أنت تحللين كل شيء بمنطق.'),
+            ("You don't fool me for a second!",'لن تستطيعي خداعي','keep',''),
+            ("You're already raping me with those no-show jobs.",'تأخذون مني مقابل الوظائف الوهمية','translate','تستنزفونني أصلاً بتلك الوظائف الوهمية.'),
+            ('That hairpiece motherfucker!','ذلك الوغد ذو الشعر المستعار','keep',''),
+            ("I don't give a fuck who lists it.",'لا يهمني من يعرضه للبيع','translate','لا يهمني إطلاقاً من يعرضه للبيع.'),
+            ('Anthony, Jr., want to do the honors?','(أنتوني جونيور)، أتريد أداء الصلاة؟','keep',''),
+            ('Our Lord, bless the food we are about to receive.','إلهنا، بارك لنا بالنعمة التي سنتلقاها','keep',''),
+            ("Your sister's cunt!",'اللعنة!','translate','كس أختك!'),
+            ('Massarone gave me five no-shows.','ماسيرون أعطاني خمسة آلاف','translate','ماسيرون أعطاني خمس وظائف بلا حضور.'),
+            ("We'll split it, three to two.",'سنقسمها، ثلاثة مقابل اثنين','keep',''),
+            ("She's a real snake in the grass.",'إنها مخادعة جداً','keep','')
+        ]
+        rows=[(i,i*7000,i*7000+5000,ar,en) for i,(en,ar,_,_) in enumerate(examples,1)]
+        a,e,options,plan,work=self.pair(rows,batch_size=2)
+        choices={str(i):(decision,text) for i,(_,_,decision,text) in enumerate(examples,1)}
+        reconstructed=dict(plan.preserved)
+        for batch in work:
+            payload=json.loads(batch.request.user)
+            system=translation_dispatch_request(batch.request).system
+            for phrase in ('silently paraphrase','Then silently verify','figurative from literal','damages Arabic grammar','changes an action or domain term','keep it even if the English wording differs'):
+                self.assertIn(phrase,system)
+            self.assertTrue(all(t.existing for t in batch.targets))
+            self.assertTrue(all(t.english or t.group_id for t in batch.targets))
+            self.assertNotIn('review_candidate',payload['target_cues'][0])
+            reconstructed.update(validate_response(response(batch,choices),batch,options).texts)
+        final,_=reconstruct(plan,reconstructed,options)
+        self.assertEqual([(c.id,c.timestamp) for c in final],[(c.id,c.timestamp) for c in a.cues])
+        for i,(_,original,decision,correction) in enumerate(examples):
+            expected=original if decision=='keep' else correction
+            self.assertEqual(' '.join(final[i].text.split()),' '.join(expected.split()))
+
     def test_selective_review_accept_revert_correct_uncertain_with_exact_original(self):
         rows=[(1,1000,5000,'\u202bأنا من فحصتك.','I examined you.'),
               (2,5100,9100,'ذلك الوغد تركها.','That bastard left her.'),

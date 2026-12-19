@@ -858,5 +858,10 @@
   "Subtitle is empty or exceeds the input size limit.": "Subtitle is empty or exceeds the input size limit.",
   "Subtitle must be UTF-8 encoded.": "Subtitle must be UTF-8 encoded.",
   "Path outside trusted roots or unsafe file.": "Path outside trusted roots or unsafe file.",
-  "Adopt existing enhanced subtitle": "Adopt existing enhanced subtitle"
+  "Adopt existing enhanced subtitle": "Adopt existing enhanced subtitle",
+  "backup_failed": "Automatic backup failed; will retry.",
+  "Locally valid · timing unchecked": "Locally valid · timing unchecked",
+  "Enhanced subtitle timing is incompatible with local references.": "Enhanced subtitle timing is incompatible with local references.",
+  "Ambiguous adopted subtitle identity.": "Ambiguous adopted subtitle identity.",
+  "Restored spending history is incomplete; metered processing is held until the next UTC month.": "Restored spending history is incomplete; metered processing is held until the next UTC month."
 }

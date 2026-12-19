@@ -5,7 +5,7 @@ import sqlite3
 import os
 from getpass import getpass
 
-from .db import Database, MIGRATIONS
+from .db import Database, MIGRATIONS, now, save_setting
 from .jobs import ProcessLock
 from .service import transition
 from .accounts import Accounts
@@ -48,6 +48,7 @@ def restore(source, directory):
         db.initialize()
         with db.transaction(True) as connection:
             connection.execute('DELETE FROM sessions')
+            save_setting(connection,'restore_billing_hold',now()[:7])
             # An older backup may predate an external request. Do not run
             # restored queued work until the owner checks the missing interval.
             for row in connection.execute("SELECT id FROM jobs WHERE state='queued'").fetchall():

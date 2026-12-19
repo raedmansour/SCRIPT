@@ -466,6 +466,8 @@ class Service:
             fail(ErrorCode.UNAUTHORIZED)
         if provider.kind not in (ProviderKind.OLLAMA,ProviderKind.CUSTOM) and not provider.credential_ref:
             fail('missing_prerequisites')
+        from .ledger import require_billing_continuity
+        require_billing_continuity(connection,provider.metered)
         current_budget = setting(connection,'budget')
         auto = setting(connection,'automatic')
         if automatic and (reprocess or not policy_valid(connection)):
