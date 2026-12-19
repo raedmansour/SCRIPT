@@ -258,12 +258,12 @@ class JobManager:
     def list(self, offset=0, limit=50, history=False):
         with self.db.transaction() as connection:
             clause = "WHERE state IN ('completed','failed','cancelled')" if history else ''
-            rows = connection.execute('SELECT * FROM jobs '+clause+' ORDER BY created DESC,id LIMIT ? OFFSET ?',(limit,offset)).fetchall()
+            rows = connection.execute('SELECT jobs.*, (SELECT count(*) FROM usage WHERE job_id=jobs.id AND record IS NOT NULL) AS settled_requests, (SELECT count(*) FROM usage WHERE job_id=jobs.id AND json_extract(record,\'$.retry\')=1) AS request_retries FROM jobs '+clause+' ORDER BY created DESC,id LIMIT ? OFFSET ?',(limit,offset)).fetchall()
             return [self.public(row) for row in rows]
 
     def get(self,id):
         with self.db.transaction() as connection:
-            row = connection.execute('SELECT * FROM jobs WHERE id=?',(id,)).fetchone()
+            row = connection.execute("SELECT jobs.*, (SELECT count(*) FROM usage WHERE job_id=jobs.id AND record IS NOT NULL) AS settled_requests, (SELECT count(*) FROM usage WHERE job_id=jobs.id AND json_extract(record,'$.retry')=1) AS request_retries FROM jobs WHERE id=?",(id,)).fetchone()
             if not row:
                 fail('not_found')
             result = self.public(row)
@@ -279,12 +279,17 @@ class JobManager:
             receipt['path'] = Path(receipt['path']).name
             receipt['quality_verified'] = False
         evidence = {k:v for k,v in auth.items() if k!='actor'}
+        progress=decode(row['progress']) if row['progress'] else None
+        if progress and row['state'] in ('completed','failed','cancelled'):
+            progress={**progress,'stage':row['state']}
+        if progress and 'settled_requests' in row.keys():
+            progress={**progress,'requests':max(progress['requests'],row['settled_requests']), 'request_retries':row['request_retries']}
         return {k:row[k] for k in ('id','pair_id','state','error','created','updated','command','priority','retry_at','retry_count')} | {
             'provider_id':snap['provider']['id'],'model':snap['provider']['model'],'scope':snap['scope'],
             'media':{'filename':Path(snap['pair'].get('media_path') or snap['pair']['arabic']).name,
                      'file_id':snap['pair'].get('catalog_file_id'),'kind':snap['pair'].get('media_kind')},
             'authorization':evidence,'budget':snap['budget'],'options':snap['options'],
-            'progress':decode(row['progress']) if row['progress'] else None,'receipt':receipt}
+            'progress':progress,'receipt':receipt}
 
     def action(self,id,action,*,actor,approved=False,allow_uncertain=False,refresh_budget=False,refresh_pricing=False,max_requests=None):
         with self.db.transaction(True) as connection:

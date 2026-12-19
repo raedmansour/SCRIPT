@@ -459,6 +459,8 @@
   "Reservation": "Reservation",
   "Resume": "Resume",
   "Retries": "Retries",
+  "Request retries": "Request retries",
+  "Job retries": "Job retries",
   "Retry": "Retry",
   "Save account changes": "Save account changes",
   "Save budget": "Save budget",

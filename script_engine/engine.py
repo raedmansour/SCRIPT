@@ -1,6 +1,6 @@
 """Engine orchestration. A future backend supplies trusted authorization and paths."""
 from __future__ import annotations
-from dataclasses import dataclass,field,asdict
+from dataclasses import dataclass,field,asdict,replace
 from datetime import datetime,timezone
 import json
 from time import monotonic
@@ -10,7 +10,7 @@ from .accounting import UsageLedger,UsageSummary,Tokens
 from .alignment import Alignment,Discrepancy,analyze
 from .contracts import Job,Progress
 from .errors import Cancellation,EngineError,ErrorCode
-from .pipeline import PROMPT_VERSION,prepare,batches,review_batch,estimate_input,validate_response,reconstruct
+from .pipeline import PROMPT_VERSION,prepare,batches,review_batch,review_dispatch_request,translation_dispatch_request,estimate_input,validate_response,reconstruct
 from .storage import MemoryBatchCache,JobRegistry,OutputDirectory,OutputReceipt,fingerprint
 from .subtitles import read_srt
 
@@ -74,9 +74,11 @@ class SubtitleEngine:
                 try:result=validate_response(saved['response'],batch,job.options,review_texts)
                 except EngineError:pass
                 else:cached+=1;report('batch-cached');return result
-            estimated=Tokens(input=estimate_input(request),output=request.max_output_tokens)
+            dispatch_base=review_dispatch_request(request) if phase=='review' else translation_dispatch_request(request)
+            dispatch=dispatch_base
             for attempt in range(job.options.retry.attempts):
                 cancellation.check()
+                estimated=Tokens(input=estimate_input(dispatch),output=dispatch.max_output_tokens)
                 if requests>=job.options.max_requests:raise EngineError(ErrorCode.REQUEST_LIMIT,'Job request limit reached.')
                 reserve_batch=getattr(self.ledger,'reserve_for_batch',None)
                 if reserve_batch is None:
@@ -92,11 +94,23 @@ class SubtitleEngine:
                         raise
                 requests+=1;start=monotonic();response=None;error=None
                 try:
-                    response=adapter.generate(request,cancellation)
+                    response=adapter.generate(dispatch,cancellation)
                     result=validate_response(response.text,batch,job.options,review_texts)
                 except EngineError as exc:error=exc
                 except Exception:error=EngineError(ErrorCode.INVALID_RESPONSE,'Adapter or response validation failed.',uncertain_charge=True)
-                settlement=dict(duration=monotonic()-start,retry=attempt>0,tokens=response.tokens if response else (error.usage if error else None),pricing=job.pricing,reported_cost=response.reported_cost if response else (error.reported_cost if error else None),error=error.code if error else None,resolved_model=response.resolved_model if response else None,upstream=response.upstream if response else None)
+                detail=None
+                if error and error.code==ErrorCode.INVALID_RESPONSE:
+                    detail=str(error)
+                elif error is None:
+                    notes=[]
+                    if result.normalized_preservation_echoes:
+                        notes.append(f'Canonicalized {result.normalized_preservation_echoes} exact preservation echo(es).')
+                    if result.normalized_directional_echoes:
+                        notes.append(f'Canonicalized {result.normalized_directional_echoes} inherited direction marker echo(es).')
+                    if result.normalized_tatweel:
+                        notes.append(f'Canonicalized {result.normalized_tatweel} decorative tatweel run(s).')
+                    detail=' '.join(notes) or None
+                settlement=dict(duration=monotonic()-start,retry=attempt>0,tokens=response.tokens if response else (error.usage if error else None),pricing=job.pricing,reported_cost=response.reported_cost if response else (error.reported_cost if error else None),error=error.code if error else None,resolved_model=response.resolved_model if response else None,upstream=response.upstream if response else None,phase=phase,response_detail=detail)
                 entry={'response':json.dumps(result.response,ensure_ascii=False)} if error is None else None
                 durable_settle=getattr(self.ledger,'settle_with_cache',None)
                 if durable_settle is not None:
@@ -114,6 +128,13 @@ class SubtitleEngine:
                 if not may_retry or attempt+1>=job.options.retry.attempts:raise error
                 delay=max(job.options.retry.initial_delay*2**attempt,error.retry_after or 0)
                 if delay>job.options.retry.maximum_delay:raise error
+                if error.code==ErrorCode.INVALID_RESPONSE:
+                    decisions='accept, keep_original, correct, uncertain' if phase=='review' else 'translate, keep, uncertain'
+                    ids=json.dumps([t.cue.id for t in batch.targets],ensure_ascii=False)
+                    correction='correct' if phase=='review' else 'translate'
+                    reminder=f' Previous response failed validation: {error} Return valid JSON with exactly these IDs in order: {ids}. Each row has id, decision, text; use only {decisions}. {correction} requires nonempty Arabic dialogue; preservation requires "". Complete every requested row.'
+                    revised=replace(dispatch_base,system=dispatch_base.system+reminder)
+                    if estimate_input(revised)<=job.options.max_input_estimate:dispatch=revised
                 report('retry-wait');cancellation.wait(delay)
             raise AssertionError('retry policy must make at least one attempt')
         try:
@@ -138,4 +159,7 @@ class SubtitleEngine:
             receipt=self.output.publish(final,arabic,english,job.options.suffix,key,job.reprocess,cancellation)
             report('completed')
             return EngineResult(receipt,alignment,plan.discrepancies,plan.excluded_ids,tuple(plan.preserved),tuple(dict.fromkeys(withheld)),warnings,self.ledger.summary(job.id),cached)
+        except EngineError as exc:
+            report('cancelled' if exc.code==ErrorCode.CANCELLED else 'failed')
+            raise
         finally:self.jobs.finish(key,job.id,receipt.path if receipt else None)

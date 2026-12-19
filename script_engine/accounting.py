@@ -127,6 +127,8 @@ class UsageRecord:
     resolved_model: str | None = None
     upstream: str | None = None
     billing_source: str | None = None
+    phase: str | None = None
+    response_detail: str | None = None
 
     @property
     def guard_cost(self) -> Money | None:
@@ -183,11 +185,11 @@ class UsageLedger:
     def release_unsent(self,reservation):
         with self._lock:self._outstanding.pop(reservation.id,None)
 
-    def settle(self,reservation,*,duration, retry, tokens=None, pricing=None,reported_cost=None,error=None,resolved_model=None,upstream=None):
+    def settle(self,reservation,*,duration, retry, tokens=None, pricing=None,reported_cost=None,error=None,resolved_model=None,upstream=None,phase=None,response_detail=None):
         with self._lock:
             if self._outstanding.pop(reservation.id,None)!=reservation:raise ValueError('Unknown accounting reservation.')
             calculated=pricing.calculate(tokens,at=reservation.timestamp,duration=duration) if pricing and tokens else None
-            record=UsageRecord(reservation,duration,retry,tokens,calculated,reported_cost,error=error,resolved_model=resolved_model,upstream=upstream)
+            record=UsageRecord(reservation,duration,retry,tokens,calculated,reported_cost,error=error,resolved_model=resolved_model,upstream=upstream,phase=phase,response_detail=response_detail)
             self._records[reservation.id]=record
             return record
 

@@ -7,7 +7,7 @@ from decimal import Decimal
 from script_engine import (Anchor, BudgetLimits, EngineError, EngineOptions, ErrorCode,
                            PairEvidence, Pricing, TimingStrategy, analyze, parse_srt)
 from script_engine.pipeline import (batches, estimate_input, prepare, reconstruct,
-                                    review_batch, validate_response)
+                                    review_batch, review_dispatch_request, translation_dispatch_request, validate_response)
 from fixtures import FixtureProject, srt
 
 
@@ -82,6 +82,86 @@ class ContextualQualityTests(unittest.TestCase):
         self.assertEqual(final[4].text,'بالتوفيق!')
         self.assertEqual(final[5].text,a.cues[5].text)
         self.assertEqual([(c.id,c.timestamp) for c in final],[(c.id,c.timestamp) for c in a.cues])
+
+    def test_review_preservation_echoes_and_conflicting_dialogue(self):
+        a,e,opts,plan,work=self.pair([
+            (1,1000,5000,'أنا فحصتك.','I examined you.'),
+            (2,5100,9200,'ذلك الأحمق.','That bastard.'),
+            (3,9300,13500,'يا لها من فكرة رائعة.','Oh, brilliant. A flat tire.')],3)
+        batch=work[0]
+        first=validate_response(response(batch,{'1':('translate','أنت فحصتني.'),'2':('translate','ذلك الوغد.'),'3':('translate','يا لها من فكرة سيئة.')}),batch,opts)
+        review=review_batch(batch,plan,opts,first)
+        self.assertEqual([t.cue.id for t in review.targets],['1','2','3'])
+        dispatch=review_dispatch_request(review.request)
+        self.assertIn('"decision":"accept","text":""',dispatch.system)
+        self.assertIn('literal empty string',dispatch.system)
+        self.assertEqual(dispatch.user,review.request.user)
+        self.assertEqual(dispatch.max_output_tokens,review.request.max_output_tokens)
+        self.assertLessEqual(estimate_input(dispatch),estimate_input(review.request))
+        actions={'1':('accept',first.texts['1']),'2':('keep_original',review.targets[1].existing),'3':('uncertain',review.targets[2].existing)}
+        reviewed=validate_response(response(review,actions),review,opts,first.texts)
+        self.assertEqual(reviewed.texts,{'1':first.texts['1'],'2':a.cues[1].text,'3':a.cues[2].text})
+        self.assertEqual(reviewed.withheld,('3',))
+        self.assertTrue(all(r['text']=='' for r in reviewed.response['cues']))
+        self.assertEqual(reviewed.normalized_preservation_echoes,3)
+        self.assertEqual(validate_response(json.dumps(reviewed.response),review,opts,first.texts),reviewed)
+        for decision,text,detail in [('accept',a.cues[0].text,'other known dialogue'),('keep_original',first.texts['1'],'other known dialogue'),('uncertain','حوار جديد','different dialogue')]:
+            with self.subTest(decision=decision),self.assertRaises(EngineError) as exc:
+                validate_response(response(review,{**actions,'1':(decision,text)}),review,opts,first.texts)
+            self.assertIn(f'Review row 1, decision {decision}: {detail}',str(exc.exception))
+            self.assertNotIn(text,str(exc.exception))
+        with self.assertRaises(EngineError):
+            validate_response(response(batch,{'1':('keep',a.cues[0].text)}),batch,opts)
+        bad=reviewed.response.copy();bad['cues']=[*reviewed.response['cues'][1:],reviewed.response['cues'][0]]
+        with self.assertRaisesRegex(EngineError,'reordered cue IDs'):
+            validate_response(json.dumps(bad),review,opts,first.texts)
+
+    def test_inherited_direction_mark_echoes_preserve_dialogue_and_reject_new_controls(self):
+        mark='\u202b'
+        a,e,opts,plan,work=self.pair([
+            (1,1000,6000,mark+'- هل رأيته؟\n'+mark+'- نعم رأيته.','- Did you see him?\n- Yes, I saw him.'),
+            (2,6100,11000,'كنت في المنزل.','I was home.')],2)
+        batch=work[0]
+        generated='- هل شاهدته؟\n- أجل، شاهدته.'
+        formatted='\n'.join(mark+line for line in generated.splitlines())
+        ordinary=validate_response(response(batch,{'1':('translate',generated)}),batch,opts)
+        echoed=validate_response(response(batch,{'1':('translate',formatted)}),batch,opts)
+        self.assertEqual(echoed,ordinary)
+        self.assertEqual(echoed.normalized_directional_echoes,1)
+        self.assertEqual(echoed.texts['1'],formatted)
+        review=review_batch(batch,plan,opts,ordinary)
+        reviewed=validate_response(response(review,{'1':('correct',formatted)}),review,opts,ordinary.texts)
+        self.assertEqual(reviewed.texts['1'],formatted)
+        self.assertEqual(reviewed.response['cues'][0]['decision'],'correct')
+        self.assertEqual(reviewed.normalized_directional_echoes,1)
+        self.assertEqual(validate_response(json.dumps(reviewed.response),review,opts,ordinary.texts),reviewed)
+        for unsafe in (formatted.replace(mark,'\u202e'), formatted.replace('شاهدته','شا\u202bهدته',1),
+                       mark+formatted, formatted.replace('شاهدته','شاهدتЖ',1)):
+            with self.subTest(unsafe=unsafe),self.assertRaisesRegex(EngineError,'unexpected script characters or direction controls'):
+                validate_response(response(review,{'1':('correct',unsafe)}),review,opts,ordinary.texts)
+        with self.assertRaisesRegex(EngineError,r'U\+202B'):
+            validate_response(response(batch,{'1':('translate',generated),'2':('translate',mark+'كنت هناك.')}),batch,opts)
+
+    def test_decorative_tatweel_and_nonempty_translation_contract(self):
+        a,e,opts,plan,work=self.pair([(1,1000,5000,'لقد وصلت.','I arrived.'),(2,5100,9000,'انتظرني.','Wait for me.')],2)
+        batch=work[0]
+        dispatch=translation_dispatch_request(batch.request)
+        self.assertIn('"decision":"keep","text":""',dispatch.system)
+        self.assertIn('translate requires nonempty Arabic text',dispatch.system)
+        self.assertEqual(dispatch.user,batch.request.user)
+        self.assertLessEqual(estimate_input(dispatch),estimate_input(batch.request))
+        ordinary=validate_response(response(batch,{'1':('translate','لقد حضرت.')}),batch,opts)
+        decorated=validate_response(response(batch,{'1':('translate','لقد حضــرت.')}),batch,opts)
+        self.assertEqual(decorated,ordinary)
+        self.assertEqual(decorated.normalized_tatweel,1)
+        for decorative in ('لقد حضرتـ.','لقد ـ حضرت.'):
+            self.assertEqual(validate_response(response(batch,{'1':('translate',decorative)}),batch,opts),ordinary)
+        for empty in ('','ـ'):
+            with self.assertRaisesRegex(EngineError,'requires nonempty Arabic dialogue'):
+                validate_response(response(batch,{'1':('translate',empty)}),batch,opts)
+        for invalid in ('لقد حضـЖرت.','لقد حضـ\u0654رت.'):
+            with self.subTest(invalid=invalid),self.assertRaisesRegex(EngineError,'unexpected script characters'):
+                validate_response(response(batch,{'1':('translate',invalid)}),batch,opts)
 
     def test_caption_only_lyrics_labels_and_readability_guard(self):
         rows=[(1,1000,2000,'"كلمات أغنية"','(POP SONG PLAYING)'),

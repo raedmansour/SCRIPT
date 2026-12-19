@@ -88,7 +88,7 @@ class ProvidersTest(unittest.TestCase):
             if code==ErrorCode.QUOTA:self.assertFalse(ctx.exception.retryable)
         a,_=self.adapter(ProviderKind.OPENAI,lambda r,c:response({'choices':[{'message':{'content':'cut'},'finish_reason':'length'}],'usage':{'prompt_tokens':10,'completion_tokens':4}}))
         with self.assertRaises(EngineError) as ctx:a.generate(self.request,self.cancel)
-        self.assertEqual(ctx.exception.usage,Tokens(10,4));self.assertEqual(ctx.exception.code,ErrorCode.INVALID_RESPONSE)
+        self.assertEqual(ctx.exception.usage,Tokens(10,4));self.assertEqual(ctx.exception.code,ErrorCode.INVALID_RESPONSE);self.assertEqual(str(ctx.exception),'Provider reached the output token limit.')
 
     def test_transport_deadline_and_cancellation_without_network(self):
         class SlowConnection:

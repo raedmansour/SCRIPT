@@ -268,6 +268,8 @@ class ChatAdapter(BaseAdapter):
         if kind!=ProviderKind.OPENROUTER:cost=None
         try:
             choice=body['choices'][0];message=choice['message'];text=message['content']
+            if choice.get('finish_reason')=='length':
+                raise EngineError(ErrorCode.INVALID_RESPONSE,'Provider reached the output token limit.',retryable=True,uncertain_charge=True,usage=tokens,reported_cost=cost)
             if len(body['choices'])!=1 or choice.get('finish_reason')!='stop' or not isinstance(text,str) or not text.strip() or message.get('refusal') or message.get('tool_calls'):
                 raise ValueError()
             if kind!=ProviderKind.CUSTOM and not body.get('model'):raise ValueError()

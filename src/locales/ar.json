@@ -459,6 +459,8 @@
   "Reservation": "حجز الإنفاق",
   "Resume": "استئناف",
   "Retries": "إعادات المحاولة",
+  "Request retries": "إعادات محاولة الطلب",
+  "Job retries": "إعادات محاولة المهمة",
   "Retry": "إعادة المحاولة",
   "Save account changes": "حفظ تغييرات الحساب",
   "Save budget": "حفظ الميزانية",

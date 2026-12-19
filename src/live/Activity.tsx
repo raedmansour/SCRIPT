@@ -49,7 +49,7 @@ function JobRow({job,refresh}:{job:Job;refresh?:()=>void}){
     <div className="heading-actions"><strong><bdi>{job.media?.filename||job.scope.reference}</bdi></strong><Status kind={jobStatus(job.state)} label={job.state}/></div>
     <small><bdi>{job.id} · {job.provider_id}/{job.model}</bdi></small>
     {job.progress&&<><Progress value={job.progress.total?100*job.progress.completed/job.progress.total:0}/><p>{t(job.progress.stage)} · {job.progress.completed}/{job.progress.total} · {t('Cached batches')}: {job.progress.cached_batches}</p></>}
-    <p>{t('Retries')}: {job.retry_count} {job.retry_at&&<bdi>· {date(job.retry_at)}</bdi>}</p>
+    <p>{job.progress?.request_retries!==undefined&&<>{t('Request retries')}: {job.progress.request_retries} · </>}{t('Job retries')}: {job.retry_count} {job.retry_at&&<bdi>· {date(job.retry_at)}</bdi>}</p>
     {job.command&&<p>{t('Pending job command')}: {t(job.command)}</p>}
     {job.error&&<Notice error={job.error}/>}
     {job.receipt&&<p><bdi>{job.receipt.path}</bdi> · {t('Cues')}: {job.receipt.cue_count} · {t(job.receipt.quality_verified?'Validation verified':'Validation unverified')}</p>}

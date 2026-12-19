@@ -29,7 +29,7 @@ def record(data):
     return UsageRecord(reservation(data['reservation']), data['duration_seconds'], data['retry'],
                        tokens(data['provider_tokens']), money(data['calculated_cost']), money(data['provider_reported_cost']),
                        money(data['actual_billing']), ErrorCode(data['error']) if data['error'] else None,
-                       data['resolved_model'], data['upstream'], data['billing_source'])
+                       data['resolved_model'], data['upstream'], data['billing_source'], data.get('phase'), data.get('response_detail'))
 
 
 def budget(data):

@@ -151,6 +151,7 @@ class ProgressView(StrictModel):
     total: int
     requests: int
     cached_batches: int
+    request_retries: int = Field(default=0, ge=0)
 
 
 class ScopeView(StrictModel):

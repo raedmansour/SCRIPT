@@ -13,7 +13,8 @@ import sys
 import os
 
 sys.path.insert(0,str(Path(__file__).parents[1]/'engine'))
-from fixtures import FixtureProject, FixtureHandler, MockTransport, response
+from fixtures import FixtureProject, FixtureHandler, MockTransport, response, chat_response
+import json
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from script_engine import EngineError, ErrorCode, ProviderConfig, ProviderKind
@@ -247,6 +248,129 @@ class BackendTests(TestCase):
         self.assertEqual(len(self.transport.requests),4)
         self.assertEqual(result['receipt']['cached_batches'],1)
         self.assertGreaterEqual(self.service.ledger.summary(job).retries,1)
+
+    def test_review_invalid_decision_retry_and_durable_recovery(self):
+        self.provider(); self.pair()
+        prefs=self.service.settings()['preferences'];prefs.pop('mode');prefs.update(review=True,batch_size=2)
+        self.service.preferences(prefs)
+        job=self.service.admit('scope',actor='owner',approved=True,allow_paid=True)[0]
+        fixture=FixtureHandler(); review_attempts=[]
+        def handler(request,cancel):
+            body=json.loads(request.body); payload=json.loads(body['messages'][1]['content'])
+            if 'required_target_ids' not in payload:return fixture(request,cancel)
+            review_attempts.append(body['messages'][0]['content'])
+            return chat_response(json.dumps({'cues':[{'id':i,'decision':'keep','text':''} for i in payload['required_target_ids']]}))
+        self.transport.handler=handler
+        result=self.process(job)
+        self.assertEqual(result['state'],'failed');self.assertEqual(result['progress']['stage'],'failed')
+        self.assertEqual(result['progress']['requests'],3);self.assertEqual(result['progress']['request_retries'],1)
+        self.assertEqual(len(review_attempts),2);self.assertIn('Previous response failed validation',review_attempts[1]);self.assertNotIn('Use translate only',review_attempts[0]);self.assertEqual(self.service.ledger.cache_stats()['entries'],1)
+        records=sorted(self.service.ledger.records(job),key=lambda r:r.reservation.timestamp);self.assertEqual([r.phase for r in records],['translation','review','review']);self.assertEqual(records[-1].response_detail,'Decision is not allowed for this processing phase.')
+        self.assertFalse(list(self.project.out.glob('*.srt')))
+        self.restart()
+        def corrected(request,cancel):
+            payload=json.loads(json.loads(request.body)['messages'][1]['content'])
+            if 'required_target_ids' not in payload:return fixture(request,cancel)
+            return chat_response(json.dumps({'cues':[{'id':i,'decision':'accept','text':''} for i in payload['required_target_ids']]}))
+        self.transport.handler=corrected
+        self.manager.action(job,'retry',actor='owner',approved=True)
+        result=self.process(job)
+        self.assertEqual(result['state'],'completed');self.assertEqual(result['receipt']['cached_batches'],1)
+        self.assertEqual(len(self.service.ledger.records(job)),8)
+
+    def test_deepseek_review_preservation_conflict_and_exact_echo_recovery(self):
+        self.service.put_provider('deepseek',{'kind':'deepseek','model':'deepseek-flash','enabled':True})
+        self.service.credential('deepseek',self.secret)
+        self.service.select('deepseek','deepseek-flash')
+        self.pair()
+        prefs=self.service.settings()['preferences'];prefs.pop('mode');prefs.update(review=True,batch_size=2)
+        self.service.preferences(prefs)
+        job=self.service.admit('scope',actor='owner',approved=True,allow_paid=True)[0]
+        fixture=FixtureHandler()
+        def review_response(request,cancel,conflicting):
+            body=json.loads(request.body)
+            self.assertEqual(body['model'],'deepseek-flash')
+            self.assertEqual(body['response_format'],{'type':'json_object'})
+            self.assertEqual(body['thinking'],{'type':'disabled'})
+            self.assertEqual(body['max_tokens'],1600)
+            payload=json.loads(body['messages'][1]['content'])
+            if 'required_target_ids' not in payload:
+                return fixture(request,cancel)
+            self.assertIn('"decision":"accept","text":""',body['messages'][0]['content'])
+            rows=[{'id':t['id'],'decision':'accept','text':'حوار متعارض' if conflicting else t['review_candidate']} for t in payload['target_cues']]
+            return chat_response(json.dumps({'cues':rows},ensure_ascii=False),model='deepseek-flash')
+        self.transport.handler=lambda req,cancel:review_response(req,cancel,True)
+        result=self.process(job)
+        self.assertEqual(result['state'],'failed')
+        self.assertEqual(result['progress']['request_retries'],1)
+        records=sorted(self.service.ledger.records(job),key=lambda r:r.reservation.timestamp)
+        self.assertEqual([r.phase for r in records],['translation','review','review'])
+        self.assertTrue(all('Review row 1, decision accept: different dialogue' in r.response_detail for r in records[1:]))
+        self.assertTrue(all('حوار متعارض' not in r.response_detail for r in records[1:]))
+        self.assertEqual(self.service.ledger.cache_stats()['entries'],1)
+        self.assertFalse(list(self.project.out.glob('*.srt')))
+        self.restart()
+        self.transport.handler=lambda req,cancel:review_response(req,cancel,False)
+        self.manager.action(job,'retry',actor='owner',approved=True)
+        result=self.process(job)
+        self.assertEqual(result['state'],'completed',result)
+        self.assertEqual(result['receipt']['cached_batches'],1)
+        records=self.service.ledger.records(job)
+        self.assertEqual(len(records),8)
+        accepted_reviews=[r for r in records if r.phase=='review' and r.error is None]
+        self.assertEqual(len(accepted_reviews),3)
+        self.assertTrue(all(r.response_detail.startswith('Canonicalized ') for r in accepted_reviews))
+
+    def test_job_api_historical_and_failed_retry_metadata(self):
+        self.provider(); self.pair()
+        base='/api/v1'
+        historical=self.service.admit('scope',actor='owner',approved=True,allow_paid=True)[0]
+        self.assertEqual(self.process(historical)['state'],'completed')
+        # Simulate usage persisted before phase diagnostics were introduced.
+        with self.service.db.transaction(True) as conn:
+            conn.execute("UPDATE usage SET record=json_remove(record,'$.phase','$.response_detail') WHERE job_id=?",(historical,))
+        prefs=self.service.settings()['preferences'];prefs.pop('mode');prefs.update(review=True,batch_size=2)
+        self.service.preferences(prefs)
+        failed=self.service.admit('scope',actor='owner',approved=True,allow_paid=True,reprocess=True)[0]
+        fixture=FixtureHandler()
+        def invalid_review(request,cancel):
+            payload=json.loads(json.loads(request.body)['messages'][1]['content'])
+            if 'required_target_ids' not in payload:
+                return fixture(request,cancel)
+            return chat_response(json.dumps({'cues':[{'id':i,'decision':'keep','text':''} for i in payload['required_target_ids']]}))
+        self.transport.handler=invalid_review
+        self.assertEqual(self.process(failed)['state'],'failed')
+        self.manager.close()
+        with TestClient(create_app(self.config,transport_factory=lambda _:self.transport,background=False)) as client:
+            headers={'Authorization':'Bearer '+client.post(base+'/auth/session',json={'owner_token':self.config.owner_token}).json()['token']}
+            def call(method,path,**kwargs):
+                return client.request(method,base+path,headers=headers,**kwargs)
+            for endpoint in ('/jobs?offset=0&limit=50','/history?offset=0&limit=50'):
+                result=call('GET',endpoint)
+                self.assertEqual(result.status_code,200,result.text)
+                jobs={j['id']:j for j in result.json()}
+                self.assertEqual(set(jobs),{historical,failed})
+                self.assertEqual(jobs[historical]['progress']['request_retries'],0)
+                self.assertEqual(jobs[failed]['progress']['stage'],'failed')
+                self.assertEqual(jobs[failed]['progress']['request_retries'],1)
+                self.assertEqual(jobs[failed]['progress']['requests'],3)
+                self.assertEqual(jobs[failed]['retry_count'],0)
+            for endpoint in (f'/jobs/{failed}',f'/jobs/{failed}/progress'):
+                result=call('GET',endpoint)
+                self.assertEqual(result.status_code,200,result.text)
+                self.assertEqual(result.json()['progress']['request_retries'],1)
+            self.assertEqual(call('GET','/usage').status_code,200)
+            duplicate=call('POST','/jobs',json={'scope_id':'scope','approved':True,'allow_paid':True,'reprocess':True})
+            self.assertEqual(duplicate.status_code,409,duplicate.text)
+            self.assertEqual(duplicate.json()['error']['code'],'duplicate')
+            self.assertEqual(call('POST',f'/jobs/{failed}/retry',json={'approved':False}).status_code,403)
+            before=len(self.transport.requests)
+            result=call('POST',f'/jobs/{failed}/retry',json={'approved':True})
+            self.assertEqual(result.status_code,200,result.text)
+            self.assertEqual(result.json()['id'],failed)
+            self.assertEqual(result.json()['state'],'queued')
+            self.assertEqual(result.json()['progress']['request_retries'],1)
+            self.assertEqual(len(self.transport.requests),before)
 
     def test_uncertain_reservation_and_budget_concurrency(self):
         job = self.authorize()
