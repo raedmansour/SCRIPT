@@ -11,6 +11,8 @@ import hmac
 import hashlib
 import base64
 import time
+from collections import OrderedDict
+from threading import Lock
 
 from script_engine import ProviderConfig, ProviderKind, ProviderRegistry, Selection, EngineError, ErrorCode
 from script_engine.contracts import EngineOptions, ScopeKind, TimingStrategy
@@ -63,6 +65,8 @@ class Service:
         self.sessions = Sessions(self.db, config.owner_token)
         self.ledger = DurableLedger(self.db, self.vault.cipher)
         self.verification_key=secrets.token_bytes(32)
+        self.model_drafts=OrderedDict()
+        self.model_drafts_lock=Lock()
         self.transport_factory = transport_factory or (lambda provider: guarded_transport(provider, config.allowed_endpoints))
 
     def initialize(self):
@@ -191,11 +195,31 @@ class Service:
             rows = connection.execute('SELECT * FROM providers ORDER BY id LIMIT ? OFFSET ?', (limit, offset)).fetchall()
             return [self.public_provider(connection, provider_config(decode(row['config'])), bool(row['enabled'])) for row in rows]
 
+    @staticmethod
+    def model_discovery_key(config):
+        return fingerprint([config.kind.value,config.endpoint,config.credential_ref,config.upstream,config.allow_insecure_http])
+
+    def cached_models(self,connection,config):
+        row=connection.execute('SELECT value FROM settings WHERE name=?',('provider-models:'+config.id,)).fetchone()
+        data=decode(row[0]) if row else None
+        return data['models'] if data and data['configuration']==self.model_discovery_key(config) else []
+
+    def save_discovered_models(self,connection,config,models):
+        data={'configuration':self.model_discovery_key(config),'models':list(models)}
+        connection.execute('INSERT INTO settings(name,value) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value',
+                           ('provider-models:'+config.id,encode(data)))
+
+    def remember_model_draft(self,proof,models,expiry):
+        with self.model_drafts_lock:
+            self.model_drafts[proof]=(expiry,list(models))
+            while len(self.model_drafts)>100:
+                self.model_drafts.popitem(last=False)
+
     def public_provider(self, connection, config, enabled):
         data = asdict(config)
         ref = data.pop('credential_ref')
         present = ref is not None and connection.execute('SELECT 1 FROM credentials WHERE id=?',(ref,)).fetchone() is not None
-        result={**data, 'enabled':enabled, 'credential_present':present,'connection_status':'unverified'}
+        result={**data, 'enabled':enabled, 'credential_present':present,'connection_status':'unverified','discovered_models':self.cached_models(connection,config)}
         check=connection.execute('SELECT * FROM provider_checks WHERE provider_id=?',(config.id,)).fetchone()
         if enabled and check and check['configuration']==fingerprint(asdict(config)):
             result.update(connection_status='unavailable' if check['error'] else 'tested',
@@ -214,12 +238,14 @@ class Service:
         error=None
         try:
             evidence=asdict(adapter.test_connection(cancellation))
-            evidence.pop('discovered_models',None)
+            models=evidence.pop('discovered_models',None)
         except EngineError as exc:
             error=exc
         with self.db.transaction(True) as connection:
             current=self.get_provider(connection,id)
             if current==config:
+                if evidence and evidence.get('discovery_available'):
+                    self.save_discovered_models(connection,config,models)
                 connection.execute('INSERT INTO provider_checks VALUES(?,?,?,?,?) ON CONFLICT(provider_id) DO UPDATE SET configuration=excluded.configuration,checked_at=excluded.checked_at,evidence=excluded.evidence,error=excluded.error',
                                    (id,fingerprint(asdict(config)),now(),encode(evidence) if evidence else None,str(error.code) if error is not None else None))
         if error is not None:
@@ -244,7 +270,7 @@ class Service:
 
     def test_provider_draft(self,id,values,secret,cancellation):
         with self.db.transaction() as connection:
-            config,_,revision=self.provider_draft(connection,id,values,secret)
+            config,old,revision=self.provider_draft(connection,id,values,secret)
         vault=self.vault
         class DraftCredentials:
             def resolve(self,reference):
@@ -255,6 +281,14 @@ class Service:
         expiry=int(time.time())+300
         payload=base64.urlsafe_b64encode(encode(evidence).encode()).decode()
         proof=self.provider_proof(config,secret,revision,expiry,payload)
+        if evidence['discovery_available']:
+            if old and self.model_discovery_key(config)==self.model_discovery_key(old) and secret is None:
+                with self.db.transaction(True) as connection:
+                    current=self.get_provider(connection,id)
+                    if self.model_discovery_key(current)==self.model_discovery_key(config):
+                        self.save_discovered_models(connection,current,models)
+            if evidence['selected_model_listed'] is not False:
+                self.remember_model_draft(proof,models,expiry)
         return {**evidence,'discovered_models':models,'verification':f'{expiry}.{payload}.{proof}' if evidence['selected_model_listed'] is not False else None}
 
     def save_provider_draft(self,id,values,secret,verification,*,connection=None):
@@ -278,6 +312,10 @@ class Service:
                 config=replace(config,credential_ref=self.vault.add(connection,id,secret))
             connection.execute('INSERT INTO providers VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET config=excluded.config,enabled=excluded.enabled',(id,encode(asdict(config)),int(enabled)))
             if evidence is not None:
+                with self.model_drafts_lock:
+                    discovered=self.model_drafts.get(signature)
+                if discovered and discovered[0]>=time.time():
+                    self.save_discovered_models(connection,config,discovered[1])
                 connection.execute('INSERT INTO provider_checks VALUES (?,?,?,?,?) ON CONFLICT(provider_id) DO UPDATE SET configuration=excluded.configuration,checked_at=excluded.checked_at,evidence=excluded.evidence,error=NULL',(id,fingerprint(asdict(config)),now(),encode(evidence),None))
             active=setting(connection,'active')
             if active and active['provider_id']==id and (not enabled or active['model']!=config.model):
@@ -325,6 +363,15 @@ class Service:
             active = {'provider_id':id,'model':model}
             save_setting(connection,'active',active)
             return active
+
+    def discover_models(self,id,cancellation):
+        adapter=self.adapter(id)
+        values=adapter.models(cancellation)
+        with self.db.transaction(True) as connection:
+            current=self.get_provider(connection,id)
+            if self.model_discovery_key(current)==self.model_discovery_key(adapter.config):
+                self.save_discovered_models(connection,current,[model.id for model in values])
+        return values
 
     def adapter(self, id):
         with self.db.transaction() as connection:

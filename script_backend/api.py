@@ -313,7 +313,7 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
 
     @protected.post('/providers/{id}/models')
     def models(id: str,offset: Offset=0,limit: Limit=50):
-        values = service.adapter(id).models(Cancellation())
+        values = service.discover_models(id,Cancellation())
         return {'items':[asdict(x) for x in values[offset:offset+limit]],'total':len(values)}
 
     @protected.post('/providers/{id}/connection-test')

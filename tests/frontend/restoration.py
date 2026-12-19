@@ -19,9 +19,11 @@ from tests.frontend.smoke import ROOT, port, wait_for
 def main():
     with TemporaryDirectory() as temp:
         external=MediaTransport()
-        external.episodes.append({'id':19,'seasonNumber':0,'episodeNumber':1,'seriesId':1,'title':'TBA'})
+        external.episodes.extend([{'id':19,'seasonNumber':0,'episodeNumber':1,'seriesId':1,'episodeFileId':20},{'id':18,'seasonNumber':8,'episodeNumber':1,'seriesId':1}])
 
+        model_requests=[]
         def model_listing(request, cancellation):
+            model_requests.append(request.method)
             assert request.method=='GET', 'No inference is permitted'
             return response({'data':[{'id':'fixture-model'},{'id':'second-model'}]})
 
@@ -67,12 +69,19 @@ def main():
                     expect(card.get_by_role('switch')).to_have_attribute('aria-checked','true')
                     expect(card.get_by_text('Connected',exact=True)).to_be_visible()
                 expect(page.locator('.service-mark')).to_have_count(0)
+                expect(page.get_by_role('heading',name='Path mappings')).to_have_count(0)
+                nav.get_by_role('link',name='Dashboard').click()
+                coverage=page.locator('section.panel').filter(has=page.get_by_role('heading',name='Library coverage'))
+                expect(coverage.locator('.coverage-legend')).to_contain_text('Missing3')
+                expect(coverage.locator('.coverage-number')).to_contain_text('0%')
+                expect(page.locator('.integration-mini h3')).to_have_text(['Sonarr','Radarr','Bazarr'])
                 nav.get_by_role('link',name='TV Shows').click()
                 expect(page.get_by_label('Select title')).to_have_count(0)
                 expect(page.get_by_role('button',name='Next',exact=True)).to_have_count(0)
                 page.get_by_role('heading',name='Fixture series').click()
                 expect(page.get_by_role('button',name='Season 1',exact=False)).to_have_attribute('aria-pressed','true')
                 expect(page.locator('.season-tabs button').last).to_contain_text('Specials')
+                expect(page.get_by_role('button',name='Season 8',exact=False)).to_have_count(0)
                 expect(page.get_by_text('S01E01',exact=True)).to_be_visible()
                 expect(page.locator('th').filter(has_text='Generated subtitle')).to_be_visible()
                 expect(page.get_by_text('Unavailable',exact=True).first).to_be_visible()
@@ -90,12 +99,17 @@ def main():
                 expect(page.locator('.detail-stats')).to_be_visible()
                 expect(page.locator('.season-tabs')).to_have_count(0)
                 nav.get_by_role('link',name='AI Engine').click()
+                assert not model_requests
                 model=page.get_by_label('Model',exact=True)
                 key=page.get_by_label('API key')
                 key.fill('fixture-key')
-                model.fill('second-model')
-                expect(model).to_have_value('second-model')
-                assert abs(key.bounding_box()['y']-model.bounding_box()['y'])<1
+                model.click()
+                page.get_by_role('option',name='Enter model manually').click()
+                dialog=page.get_by_role('dialog')
+                dialog.get_by_label('Model name').fill('second-model')
+                dialog.get_by_role('button',name='Save',exact=True).click()
+                expect(model).to_contain_text('second-model')
+                assert abs(key.locator('..').bounding_box()['y']-model.bounding_box()['y'])<1
                 page.get_by_role('button',name='Discover models').click()
                 expect(page.get_by_text('Model discovery available',exact=True)).to_be_visible()
                 dropdown=page.get_by_role('combobox',name='Model')
@@ -103,13 +117,18 @@ def main():
                 dropdown.press('Enter')
                 expect(page.get_by_role('option',name='fixture-model')).to_be_visible()
                 page.get_by_role('option',name='fixture-model').click()
-                expect(model).to_have_value('fixture-model')
+                expect(model).to_contain_text('fixture-model')
                 page.get_by_role('button',name='Test connection').click()
                 page.get_by_role('button',name='Save changes').click()
                 expect(key).to_have_value('')
-                assert abs(key.bounding_box()['y']-model.bounding_box()['y'])<1
+                assert abs(key.locator('..').bounding_box()['y']-model.bounding_box()['y'])<1
+                calls=len(model_requests)
                 page.reload()
-                expect(model).to_have_value('fixture-model')
+                expect(model).to_contain_text('fixture-model')
+                model.click()
+                expect(page.get_by_role('option',name='second-model')).to_be_visible()
+                page.keyboard.press('Escape')
+                assert len(model_requests)==calls
                 expect(page.get_by_label('Per-job limit')).to_have_count(0)
                 expect(page.get_by_text('Advanced Engine Settings',exact=True)).to_have_count(0)
                 expect(page.get_by_role('switch',name='AI Review')).to_be_visible()
@@ -122,8 +141,9 @@ def main():
                 expect(page.get_by_role('button',name='Remove',exact=True)).to_be_visible()
                 assert Path(page.request.get(url+'/api/v1/settings/roots').json()['editable_roots'][0])==media.resolve()
                 nav.get_by_role('link',name='Integrations').click()
-                mappings=page.locator('section.panel').filter(has=page.get_by_role('heading',name='Path mappings',exact=True))
-                mappings.get_by_role('button',name='Edit',exact=True).first.click()
+                expect(page.get_by_role('heading',name='Path mappings')).to_have_count(0)
+                card=page.locator('section.panel').filter(has=page.get_by_role('heading',name='Sonarr',exact=True))
+                card.get_by_role('button',name='Edit connection').click()
                 dialog=page.get_by_role('dialog')
                 dialog.get_by_role('button',name='Add mapping').click()
                 dialog.get_by_label('Source Path').fill('/fixture')
@@ -143,8 +163,11 @@ def main():
                 nav.get_by_role('link',name='محرك الترجمة',exact=True).click()
                 rtl_model=page.get_by_label('النموذج',exact=True)
                 rtl_key=page.get_by_label('مفتاح API',exact=True)
-                expect(rtl_model).to_have_value('fixture-model')
-                assert abs(rtl_key.bounding_box()['y']-rtl_model.bounding_box()['y'])<1
+                expect(rtl_model).to_contain_text('fixture-model')
+                assert abs(rtl_key.locator('..').bounding_box()['y']-rtl_model.bounding_box()['y'])<1
+                rtl_model.click()
+                expect(page.get_by_role('option',name='second-model')).to_be_visible()
+                page.keyboard.press('Escape')
                 assert not errors,errors
                 browser.close()
                 print('PASS V3.4 live title layouts, specials, monitoring, model picker and persistence, integration cards, and RTL/mobile.')

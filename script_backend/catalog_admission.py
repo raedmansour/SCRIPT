@@ -35,7 +35,7 @@ def scope_items(connection,kind,works,items,season):
         row=connection.execute('SELECT * FROM media_works WHERE id=?',(work,)).fetchone()
         if not row or kind in ('series','season') and row['service']!='sonarr' or kind=='movie' and row['service']!='radarr':
             fail('invalid_scope')
-        ids.update(r[0] for r in connection.execute('SELECT id FROM media_items WHERE work_id=? AND (? IS NULL OR season=?)',(work,season,season)))
+        ids.update(r[0] for r in connection.execute('SELECT i.id FROM media_items i WHERE i.work_id=? AND i.available=1 AND (? IS NULL OR i.season=?) AND EXISTS (SELECT 1 FROM media_links l JOIN media_files f ON f.id=l.file_id AND f.available=1 WHERE l.item_id=i.id)',(work,season,season)))
     if not ids or len(ids)>500:
         fail('invalid_scope')
     rows=[]

@@ -104,6 +104,30 @@ class AutomationTests(TestCase):
         self.service.select('fixture','fixture-model')
         self.automation.tick()
 
+    def test_coverage_uses_downloaded_files_and_preserves_unavailable_inventory(self):
+        self.transport.episodes.extend([
+            {'id':19,'seriesId':1,'seasonNumber':0,'episodeNumber':1},
+            {'id':18,'seriesId':1,'seasonNumber':9,'episodeNumber':1}])
+        self.ready('Show')
+        self.ready('Second')
+        self.sync()
+        summary=self.catalog.overview()
+        self.assertEqual((summary['total'],summary['enhanced'],summary['remaining'],summary['missing']),(3,0,2,1))
+        self.assertEqual(self.catalog.work('sonarr:1')['summary']['total'],2)
+        self.assertEqual([s['season'] for s in self.catalog.seasons('sonarr:1')],[1,2])
+        self.assertEqual(len(self.catalog.items('sonarr:1',None,0,50)),3)
+        # A temporarily inaccessible file is retained as missing.
+        (self.media/'Show.mkv').unlink()
+        self.observe('sonarr:file:20',origin='manual')
+        summary=self.catalog.overview()
+        self.assertEqual((summary['total'],summary['remaining'],summary['missing']),(3,1,2))
+        # A valid persisted SCRIPT output classification counts the file once.
+        with self.service.db.transaction(True) as connection:
+            connection.execute("UPDATE media_files SET state='already-enhanced' WHERE id='sonarr:file:21'")
+        summary=self.catalog.overview()
+        self.assertEqual((summary['total'],summary['enhanced'],summary['remaining'],summary['missing']),(3,1,0,2))
+        self.assertEqual(self.catalog.work('sonarr:1')['summary']['enhanced'],1)
+
     def close(self):
         self.automation.close()
         self.manager.close()

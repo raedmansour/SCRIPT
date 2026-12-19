@@ -1,6 +1,6 @@
 import {useState} from 'react';
 import {Link,useParams} from 'react-router-dom';
-import {Tv,Clapperboard,LayoutDashboard,RefreshCw,History,ListOrdered,Subtitles,Sparkles,ArrowLeft,ArrowUpRight,CheckCircle2,Clock,Eye,FileText,Wallet} from 'lucide-react';
+import {Tv,Clapperboard,LayoutDashboard,RefreshCw,History,ListOrdered,Subtitles,Sparkles,ArrowLeft,ArrowUpRight,CheckCircle2,Clock,Eye,FileText,Wallet,Plug} from 'lucide-react';
 import {useI18n} from '../i18n';
 import {PageHeader} from '../components/layout/PageHeader';
 import {Button} from '../components/ui/Button';
@@ -60,15 +60,24 @@ export function Dashboard(){
       <div className="stat-number">{value??'—'}</div>
     </Link>)}</div>
     <div className="dashboard-grid">
-      <Panel title={t('Library coverage')} icon={Subtitles}>{o&&<div className="coverage">
-        <div className="coverage-number">{o.total?Math.round(o.enhanced/o.total*100):0}<span>%</span></div>
-        <p>{t('{done} / {total} refined',{done:o.enhanced,total:o.total})}</p>
-        <Progress value={o.total?100*o.enhanced/o.total:0}/>
-        <div className="coverage-legend">{[['Missing',o.missing,'missing'],['Unavailable',o.inaccessible,'remaining'],['No media file',o.no_media,'remaining']].map(([label,count,style])=><span key={label}><i className={'legend-dot '+style}/>{t(String(label))}<b>{count}</b></span>)}</div>
+      <Panel title={t('Library coverage')} icon={Subtitles} action={<span className="muted">{t('Arabic SRT')}</span>}>{o&&<div className="coverage">
+        <div className="coverage-head"><div className="coverage-number">{o.total?Math.round(o.enhanced/o.total*100):0}<span>%</span></div><p>{t('{done} of {count} files refined',{done:o.enhanced,count:o.total})}</p></div>
+        <div className="coverage-track" role="img" aria-label={t('{done} refined, {remaining} remaining, {missing} missing source subtitles',{done:o.enhanced,remaining:o.remaining,missing:o.missing})}>
+         <span className="coverage-refined" style={{width:(o.total?100*o.enhanced/o.total:0)+'%'}}/>
+         <span className="coverage-remaining" style={{width:(o.total?100*o.remaining/o.total:0)+'%'}}/>
+         <span className="coverage-missing" style={{width:(o.total?100*o.missing/o.total:0)+'%'}}/>
+        </div>
+        <div className="coverage-legend">{[['Completed',o.enhanced,'refined'],['Remaining',o.remaining,'remaining'],['Missing',o.missing,'missing']].map(([label,count,style])=><span key={label}><i className={'legend-dot '+style}/>{t(String(label))}<b>{count}</b></span>)}</div>
       </div>}</Panel>
-      <Panel title={t('Processing queue')} icon={ListOrdered} action={<Link to="/queue">{t('View queue')}</Link>}><JobList jobs={jobs.data?.filter(j=>!['completed','cancelled'].includes(j.state)).slice(0,3)} error={jobs.error} compact/></Panel>
-      <Panel title={t('Recent activity')} icon={History} action={<Link to="/history">{t('History')}</Link>}><JobList jobs={history.data?.slice(0,3)} error={history.error} compact/></Panel>
-      <Panel title={t('Integrations')} action={<Link to="/integrations">{t('Manage')}</Link>}>{integrations.data?.map(i=><div className="integration-mini" key={i.kind}><strong>{i.kind[0].toUpperCase()+i.kind.slice(1)}</strong><Status kind={i.enabled&&i.status==='synchronized'?'completed':'neutral'} label={i.status}/></div>)}</Panel>
+      <Panel title={t('Processing queue')} icon={ListOrdered} action={<Link className="text-link" to="/queue">{t('View queue')}<ArrowUpRight size={16}/></Link>}><JobList jobs={jobs.data?.filter(j=>!['completed','cancelled'].includes(j.state)).slice(0,3)} error={jobs.error} compact/></Panel>
+      <Panel title={t('Recent activity')} icon={History} action={<Link to="/history">{t('History')}</Link>}><JobList jobs={history.data?.slice(0,3)} error={history.error} compact history/></Panel>
+      <Panel title={t('Integrations')} icon={Plug} action={<Link className="text-link" to="/integrations">{t('Manage')}<ArrowUpRight size={16}/></Link>}>
+        <Notice error={integrations.error} loading={!integrations.data}/>{integrations.data&&['Sonarr','Radarr','Bazarr'].map((name,index)=>{
+          const i=integrations.data!.find(row=>row.kind===name.toLowerCase());
+          const configured=!!i?.credential_present&&i.enabled&&['synchronized','connected'].includes(i.status);
+          const label=!i?.credential_present?'Not configured':!i.enabled?'Disabled':configured?'Configured':i.status==='synchronizing'?'Synchronizing':i.status==='error'?'Synchronization failed':'Pending synchronization';
+          return <div className="integration-mini" key={name}><div className={'service-mark service-'+index}>{name[0]}</div><div className="grow"><h3>{name}</h3><p>{t(index===2?'Subtitle discovery':'Library synchronization')}</p></div><span className="mini-status"><i className={configured?'green-dot':'gray-dot'}/>{t(label)}</span></div>
+        })}</Panel>
     </div>
     <Panel title={t('AI consumption')} icon={Wallet} action={<Link to="/engine">{t('AI Engine')}</Link>}><div className="usage-body"><Notice error={usage.error||daily.error||settings.error}/><div className="usage-metrics">{[['Today',cost(daily.data)],['This month',cost(usage.data)],['Input tokens',monthly?.provider_tokens.input??(monthly?.requests===0?0:t('Unknown'))],['Output tokens',monthly?.provider_tokens.output??(monthly?.requests===0?0:t('Unknown'))]].map(([label,value])=><div key={label}><span>{t(String(label))}</span><strong><bdi>{value}</bdi></strong></div>)}</div>
     {[...providers].map(([provider,value])=><div className="usage-provider" key={provider}><bdi>{provider}</bdi><Progress value={value!==null&&total?100*value/total:0}/><bdi>{format(value)}</bdi></div>)}<div className="usage-budget"><span>{t('Monthly limit')}</span><strong><bdi>{settings.data?settings.data.budget.monthly===null?t('Unlimited'):settings.data.budget.monthly+' '+settings.data.budget.currency:t('Unknown')}</bdi></strong></div></div></Panel>
@@ -94,8 +103,8 @@ export function Library({kind}:{kind:'series'|'movies'}){
     <div className={view==='Grid'?'media-grid '+size.toLowerCase():'media-list'}>{data.data?.map(w=><Link className="media-card live-media-card" key={w.id} to={'/'+kind+'/'+encodeURIComponent(w.id)}>
       <div className="poster-wrap"><Poster media={poster(w,kind)}/>{w.metadata.network&&<span className="poster-network">{w.metadata.network}</span>}</div>
       <div className="media-info"><h3><bdi>{w.metadata.title||w.id}</bdi></h3>
-        <div className="media-meta"><span>{w.metadata.year||''}</span>{w.summary&&<span className="media-count" dir="ltr" aria-label={t('{done} / {total} refined',{done:w.summary.enhanced,total:(w.summary.total-(w.summary.no_media||0))})}>{w.summary.enhanced}/{(w.summary.total-(w.summary.no_media||0))}</span>}</div>
-        {w.summary&&<Progress value={(w.summary.total-(w.summary.no_media||0))?100*w.summary.enhanced/(w.summary.total-(w.summary.no_media||0)):0}/>}
+        <div className="media-meta"><span>{w.metadata.year||''}</span>{w.summary&&<span className="media-count" dir="ltr" aria-label={t('{done} / {total} refined',{done:w.summary.enhanced,total:w.summary.total})}>{w.summary.enhanced}/{w.summary.total}</span>}</div>
+        {w.summary&&<Progress value={w.summary.total?100*w.summary.enhanced/w.summary.total:0}/>}
       </div>
     </Link>)}</div>
     <div ref={data.sentinel} />
@@ -146,13 +155,13 @@ function TitleDetails({id,kind}:{id:string;kind:'series'|'movies'}){
   const [season,setSeason]=useState<number>(),[offset,setOffset]=useState(0),[scope,setScope]=useState<Scope>(),[detail,setDetail]=useState<string>();
   const seasons=useRemote(()=>backend.seasons(id),id+'seasons');
   const ordered=seasons.data?.filter(s=>s.items>0).sort((a,b)=>(a.season===0?Infinity:a.season)-(b.season===0?Infinity:b.season));
-  const activeSeason=season??ordered?.[0]?.season;
+  const activeSeason=ordered?.some(s=>s.season===season)?season:ordered?.[0]?.season;
   const data=useRemote(()=>kind==='series'&&activeSeason===undefined?Promise.resolve([] as Item[]):backend.items(id,offset,activeSeason),[id,offset,activeSeason].join('|'),10000);
   const work=useRemote(()=>backend.work(id),id+'work');
   const refresh=()=>{data.refresh();work.refresh();seasons.refresh()};
   const action=useAction(refresh);
   const w=work.data,summary=w?.summary,title=w?.metadata.title||id;
-  const percent=summary&&summary.total-(summary.no_media||0)>0?Math.round(100*summary.enhanced/(summary.total-(summary.no_media||0))):0;
+  const percent=summary?.total?Math.round(100*summary.enhanced/summary.total):0;
   const selected=detail&&data.data?.find(i=>i.id===detail);
   const seasonLabel=(n:number)=>n===0?t('Specials'):t('Season {number}',{number:n});
   return <>
@@ -163,14 +172,14 @@ function TitleDetails({id,kind}:{id:string;kind:'series'|'movies'}){
       <div className="detail-copy">
         <span className="eyebrow">{t(kind==='series'?'TV SERIES':'FEATURE FILM')}</span><h1><bdi>{title}</bdi></h1>
         <div className="detail-meta">{w.metadata.year&&<span>{w.metadata.year}</span>}{(w.metadata.network||w.metadata.studio)&&<span>{w.metadata.network||w.metadata.studio}</span>}{kind==='series'&&ordered&&<span>{t('{count} seasons',{count:ordered.filter(s=>s.season!==0).length})}</span>}</div>
-        {summary&&<><div className="detail-stats"><div><strong>{summary.media_files??'—'}</strong><span>{t('Media files')}</span></div><div><strong>{summary.enhanced}</strong><span>{t('Refined')}</span></div><div><strong>{summary.total-(summary.no_media||0)-summary.enhanced}</strong><span>{t('Remaining')}</span></div></div>
+        {summary&&<><div className="detail-stats"><div><strong>{summary.total}</strong><span>{t('Media files')}</span></div><div><strong>{summary.enhanced}</strong><span>{t('Refined')}</span></div><div><strong>{summary.remaining}</strong><span>{t('Remaining')}</span></div></div>
           <div className="detail-coverage"><Progress value={percent}/><span>{t('{percent}% refined',{percent})}</span></div></>}
         <div className="heading-actions"><Button variant="primary" disabled={!summary?.ready} onClick={()=>setScope(emptyScope(kind==='series'?'series':'movie',[id]))}><Sparkles size={18}/>{t('Process remaining')}</Button><Button busy={action.busy} onClick={()=>action.run(()=>backend.refreshWork(id),'Synchronization completed')}><RefreshCw size={17}/>{t('Scan Subtitles')}</Button></div>
       </div>
     </section>}
     {kind==='series'&&<div className="season-tabs" aria-label={t('Seasons')}>{ordered?.map(s=><button aria-pressed={activeSeason===s.season} className={activeSeason===s.season?'selected':''} onClick={()=>{setSeason(s.season);setOffset(0)}} key={s.season}><strong>{seasonLabel(s.season)}</strong><small>{t('{count} episodes',{count:s.items})}</small></button>)}</div>}
     {w&&<div className="monitor-strip"><Eye size={20}/><div className="grow"><h3>{t(kind==='series'?'Monitor Series':'Monitor Movie')}</h3><p>{t('New eligible subtitles follow the global processing mode.')}</p></div><Switch checked={w.metadata.monitored!==false} disabled={action.busy||!w.available} onChange={enabled=>action.run(()=>backend.monitor(id,enabled))} label={t(kind==='series'?'Monitor Series':'Monitor Movie')}/></div>}
-    <Panel title={kind==='series'&&activeSeason!==undefined?seasonLabel(activeSeason):t('Subtitle files')} icon={Subtitles} action={kind==='series'&&activeSeason!==undefined?<Button small disabled={!data.data?.some(i=>i.state==='ready')} onClick={()=>setScope({...emptyScope('season',[id]),season:activeSeason})}>{t('Process remaining')}</Button>:undefined}>
+    <Panel title={kind==='series'&&activeSeason!==undefined?seasonLabel(activeSeason):t('Subtitle files')} icon={Subtitles} action={kind==='series'&&activeSeason!==undefined?<Button small disabled={!ordered?.find(s=>s.season===activeSeason)?.ready} onClick={()=>setScope({...emptyScope('season',[id]),season:activeSeason})}>{t('Process remaining')}</Button>:undefined}>
       <Notice error={data.error||seasons.error} loading={!data.data||(kind==='series'&&!seasons.data)}/>
       <div className="table-scroll"><table><thead><tr><th scope="col">{t(kind==='series'?'Episode':'Media')}</th><th scope="col">{t('Arabic subtitle')}</th><th scope="col">{t('English subtitle')}</th><th scope="col">{t('Generated subtitle')}</th><th scope="col" className="right">{t('Actions')}</th></tr></thead>
         <tbody>{data.data?.map(item=><tr key={item.id}><td><strong><bdi>{kind==='series'?episodeCode(item):title}</bdi></strong>{kind==='series'&&item.metadata.title&&item.metadata.title!=='TBA'&&<p><bdi>{item.metadata.title}</bdi></p>}</td><td><SourceStatus item={item} lang="ar"/></td><td><SourceStatus item={item} lang="en"/></td><td><OutputStatus item={item}/></td><td><div className="table-actions"><Button small onClick={()=>setDetail(item.id)}><FileText size={15}/>{t('Details')}</Button>{eligible.includes(item.state)&&<Button small disabled={['queued','preparing','processing'].includes(item.files[0]?.job_state||'')} onClick={()=>setScope({...emptyScope(kind==='series'?'episode':'movie',[],[item.id]),reprocess:item.state!=='ready'})}>{t(item.state==='ready'?'Process':'Reprocess')}</Button>}</div></td></tr>)}</tbody>

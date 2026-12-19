@@ -13,7 +13,7 @@ import {Dialog} from '../components/ui/Dialog';
 import {backend} from '../services/backend.service';
 import {ApiError} from '../services/api';
 import {useRemote} from '../hooks/useRemote';
-import type {Automation,Settings as BackendSettings,Status,Provider,Integration} from '../types/backend';
+import type {Automation,Settings as BackendSettings,Status,Provider} from '../types/backend';
 import {Notice,useAction} from './common';
 import {AccountSettings} from './AccountSettings';
 import {UnsavedGuard} from './UnsavedGuard';
@@ -32,16 +32,6 @@ function ModeControl({status,refresh}:{status:Status;refresh:()=>void}){
  const {t}=useI18n();const [open,setOpen]=useState(false),[paid,setPaid]=useState(false),[unlimited,setUnlimited]=useState(false);const action=useAction(refresh);
  return <><Field label={t('Processing mode')} description={t(status.mode==='manual'?'Processing begins when you request it.':'New eligible pairs may consume AI credits. Existing backlog requires separate authorization.')}><div className="segmented"><button className={status.mode==='manual'?'selected':''} disabled={action.busy||status.mode==='manual'} onClick={()=>setOpen(true)}>{t('Manual')}</button><button className={status.mode==='automatic'?'selected':''} disabled={action.busy||status.mode==='automatic'} onClick={()=>{setPaid(false);setUnlimited(false);setOpen(true)}}>{t('Automatic')}</button></div></Field>{status.mode==='automatic'&&!status.automatic_policy_valid&&<Notice error="Automatic policy invalidated"/>}
  <Dialog open={open} onChange={setOpen} title={t(status.mode==='manual'?'Enable automatic processing':'Switch to manual processing')} description={t(status.mode==='manual'?'New eligible pairs may consume AI credits. Existing backlog requires separate authorization.':'New automatic admissions stop. Active work stops at safe boundaries and dispatched requests may incur charges.')}><div className="form-body">{status.mode==='manual'&&<><label><input type="checkbox" checked={paid} onChange={e=>setPaid(e.target.checked)}/>{t('Allow metered processing')}</label><label><input type="checkbox" checked={unlimited} onChange={e=>setUnlimited(e.target.checked)}/>{t('Acknowledge unlimited spending')}</label></>}{action.error&&<p className="error-text">{t(action.error)}</p>}</div><div className="dialog-actions"><Button onClick={()=>setOpen(false)}>{t('Cancel')}</Button><Button variant="primary" busy={action.busy} onClick={async()=>{if(await action.run(()=>backend.mode(status.mode==='manual'?'automatic':'manual',paid,unlimited)))setOpen(false)}}>{t('Confirm')}</Button></div></Dialog></>
-}
-export function MediaMappings(){
- const {t}=useI18n();const data=useRemote(backend.integrations,'settings-mappings');const [editing,setEditing]=useState<Integration>();
- return <><Panel title={t('Path mappings')}><div className="form-body"><Notice error={data.error} loading={!data.data}/>{data.data?.filter(i=>i.url).map(item=><div key={item.kind} className="integration-status"><strong>{item.kind[0].toUpperCase()+item.kind.slice(1)}</strong><span>{item.mappings.length}</span><Button small onClick={()=>setEditing(item)}>{t('Edit')}</Button></div>)}<p className="muted">{t('Authorize local folders in Settings before adding mappings.')}</p></div></Panel>{editing&&<MappingEditor item={editing} close={()=>setEditing(undefined)} refresh={data.refresh}/>}</>
-}
-function MappingEditor({item,close,refresh}:{item:Integration;close:()=>void;refresh:()=>void}){
- const {t}=useI18n();const [mappings,setMappings]=useState(item.mappings);const action=useAction(refresh);
- const dirty=JSON.stringify(mappings)!==JSON.stringify(item.mappings);
- return <Dialog open onChange={open=>{if(!open&&!action.busy&&(!dirty||window.confirm(t('Discard unsaved changes and leave this page?'))))close()}} title={t('Path mappings')} description={item.kind}>
- <UnsavedGuard dirty={dirty&&!action.busy}/><div className="form-body">{mappings.map((mapping,i)=><div className="mapping-row" key={i}><Input label={t('Source Path')} dir="ltr" value={mapping.source} onChange={e=>setMappings(v=>v.map((m,j)=>i===j?{...m,source:e.target.value}:m))}/><Input label={t('Local Path')} dir="ltr" value={mapping.destination} onChange={e=>setMappings(v=>v.map((m,j)=>i===j?{...m,destination:e.target.value}:m))}/><Button small onClick={()=>setMappings(v=>v.filter((_,j)=>i!==j))}>{t('Remove mapping')}</Button></div>)}<Button small onClick={()=>setMappings(v=>[...v,{source:'',destination:''}])}>{t('Add mapping')}</Button></div><div className="dialog-actions"><Button variant="primary" disabled={!dirty} busy={action.busy} onClick={async()=>{if(await action.run(()=>backend.saveIntegration(item.kind,{url:item.url,enabled:item.enabled,mappings})))close()}}>{t('Save')}</Button></div></Dialog>
 }
 function MediaFolders(){
  const {t}=useI18n();const roots=useRemote(backend.roots,'roots');const [folder,setFolder]=useState('');const action=useAction(roots.refresh);

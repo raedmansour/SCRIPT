@@ -49,6 +49,7 @@ def attach(router,catalog,automation=None):
     @router.put('/integrations/{kind}')
     def configure(kind:Kind,body:Integration):
         with automation.lock if automation is not None else nullcontext():
+            previous=next((row for row in catalog.configuration() if row['kind']==kind),None)
             result,initial=catalog.save_draft(kind,body.url,body.enabled,[m.model_dump() for m in body.mappings],body.secret.get_secret_value() if body.secret is not None else None,body.remove_credential,body.verification)
             sync_result=None
             if initial:
@@ -58,7 +59,7 @@ def attach(router,catalog,automation=None):
                     pass  # Configuration is saved; synchronization status records failure.
             if automation is not None:
                 automation.discovery.refresh_index()
-                if not initial and kind!='bazarr':
+                if not initial and kind!='bazarr' and previous and previous['mappings']!=result['mappings']:
                     with catalog.db.transaction() as c:
                         ids=[r[0] for r in c.execute('SELECT f.id FROM media_files f JOIN media_works w ON w.id=f.work_id WHERE w.service=? AND f.available=1',(kind,))]
                     automation.discovery.reconcile(ids,origin='baseline')

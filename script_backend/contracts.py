@@ -83,6 +83,7 @@ class ProviderView(Provider):
     connection_checked_at: str | None = None
     connection_evidence: dict | None = None
     connection_error: str | None = None
+    discovered_models: list[str] = Field(default_factory=list)
 
 
 class Credential(StrictModel):

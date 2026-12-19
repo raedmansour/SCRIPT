@@ -23,7 +23,7 @@ class FixtureTransport:
             '/api/v3/system/status':{'version':'4.0','appName':'Radarr' if 'radarr' in urlsplit(request.url).hostname else 'Sonarr'},
             '/api/system/status':{'data':{'bazarr_version':'1.5'}},
             '/api/v3/series':[] if self.removed else [{'id':1,'title':'Synthetic','tvdbId':100}],
-            '/api/v3/episode':[{'id':10,'seasonNumber':0,'episodeNumber':1,'episodeFileId':20},{'id':11,'seasonNumber':1,'episodeNumber':2,'episodeFileId':20,'absoluteEpisodeNumber':3}],
+            '/api/v3/episode':[{'id':10,'seasonNumber':0,'episodeNumber':1,'episodeFileId':20},{'id':11,'seasonNumber':1,'episodeNumber':2,'episodeFileId':20,'absoluteEpisodeNumber':3},{'id':12,'seasonNumber':2,'episodeNumber':1}],
             '/api/v3/episodefile':[{'id':20,'path':'/tv/Show.mkv'}],
             '/api/v3/movie':[{'id':1,'title':'Same title','hasFile':True,'movieFileId':30}],
             '/api/v3/moviefile':[{'id':30,'path':'/tv/Movie.mkv'}],
@@ -86,20 +86,24 @@ class IntegrationTests(TestCase):
                     response=client.post(base+'/integrations/'+kind+'/sync',headers=headers)
                     self.assertEqual(response.status_code,200,response.text)
                 seasons=client.get(base+'/library/works/sonarr:1/seasons',headers=headers).json()
-                self.assertEqual([s['season'] for s in seasons],[0,1])
+                self.assertEqual([s['season'] for s in seasons],[1,0])
+                self.assertEqual([s['items'] for s in seasons],[1,1])
                 items=client.get(base+'/library/works/sonarr:1/items',headers=headers).json()
                 self.assertEqual(items[0]['files'][0]['id'],items[1]['files'][0]['id'])
-                self.assertIsNotNone(items[0]['bazarr'])
+                self.assertIsNotNone(items[1]['bazarr'])
                 work=client.get(base+'/library/works/sonarr:1',headers=headers).json()
                 self.assertEqual(work['metadata']['title'],'Synthetic')
                 self.assertEqual(client.get(base+'/library/works/missing',headers=headers).status_code,404)
                 rows=client.get(base+'/library/series?q=synthetic&sort=title&limit=1',headers=headers).json()
                 self.assertEqual(len(rows),1)
-                self.assertEqual(rows[0]['summary']['total'],len(items))
-                self.assertEqual(rows[0]['summary']['ready'],sum(i['state']=='ready' for i in items))
+                self.assertEqual(rows[0]['summary']['total'],1)
+                self.assertLessEqual(rows[0]['summary']['ready'],len({i['files'][0]['id'] for i in items if i['state']=='ready'}))
                 self.assertEqual(client.get(base+'/library/series?q=unknown',headers=headers).json(),[])
                 overview=client.get(base+'/library/overview',headers=headers).json()
-                self.assertEqual((overview['series'],overview['movies'],overview['total']),(1,1,3))
+                self.assertEqual((overview['series'],overview['movies'],overview['total']),(1,1,2))
+                self.assertEqual(overview['enhanced']+overview['remaining']+overview['missing'],overview['total'])
+                self.assertEqual(overview['remaining'],overview['ready'])
+                self.assertEqual(client.get(base+'/library/works/sonarr:1/items?season=2',headers=headers).json(),[])
                 preview=client.post(base+'/library/scope-preview',headers=headers,json={'work_ids':['sonarr:1']}).json()
                 self.assertEqual(preview['total'],2)
                 self.assertFalse(preview['authorized'])
@@ -187,8 +191,8 @@ class IntegrationTests(TestCase):
                 self.assertIs(saved.json()['enabled'],True)
                 self.assertEqual(saved.json()['catalog_count'],1)
                 self.assertEqual(saved.json()['sync_result']['requests'],4)
-                self.assertEqual(client.get('/api/v1/library/overview',headers=headers).json()['missing'],0)
-                self.assertEqual(client.get('/api/v1/library/overview',headers=headers).json()['unavailable'],2)
+                self.assertEqual(client.get('/api/v1/library/overview',headers=headers).json()['missing'],1)
+                self.assertEqual(client.get('/api/v1/library/overview',headers=headers).json()['unavailable'],1)
                 self.assertEqual(client.post(route+'/connection-test',headers=headers,json={**draft,'secret':'wrong'}).status_code,400)
                 self.assertEqual(client.get('/api/v1/integrations',headers=headers).json()[0]['status'],'synchronized')
                 self.assertEqual(client.post(route+'/connection-test',headers=headers,json={'url':draft['url']}).status_code,200)

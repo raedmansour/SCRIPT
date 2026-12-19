@@ -935,22 +935,14 @@ button.history-row:hover {
 .live-detail-hero{background-image:linear-gradient(90deg,var(--canvas),var(--panel))}
 html[dir=rtl] .live-detail-hero{background-image:linear-gradient(270deg,var(--canvas),var(--panel))}
 .credentials-fields{align-items:start}
-.model-field{display:grid;grid-template-columns:minmax(0,1fr) 46px;align-items:end;gap:6px;min-width:0}
-.model-field .select-trigger{min-width:0;justify-content:center;padding-inline:7px}
-.model-field .select-trigger>span:first-child{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-.model-field .select-trigger>span:last-child{flex:none}
 .select-menu{max-width:min(90vw,520px)}
-.model-combobox{position:relative}
-.model-input{gap:8px}
-.model-input:focus-within{outline:1px solid var(--accent)}
-.model-input input{flex:1}
-.model-input button{border:0;background:transparent;color:var(--text-secondary);padding:5px;cursor:pointer}
-.model-options{position:absolute;inset-inline:0;top:100%;background:var(--panel);border:1px solid var(--border-strong);border-radius:6px;z-index:20;max-height:250px;overflow:auto;box-shadow:0 8px 20px #0006}
-.model-options>div,.model-options>small{display:block;padding:10px 12px;cursor:pointer;overflow-wrap:anywhere}
-.model-options>div:hover,.model-options>.selected{background:var(--input);color:var(--accent)}
-.queue-empty{display:grid;justify-items:center;align-content:center;gap:16px;min-height:220px;color:var(--text-secondary)}
-.queue-empty svg{color:var(--accent)}
-.live-detail-hero{background:var(--panel)}
+.model-selector .select-trigger{width:100%;min-width:0}
+.model-selector .select-trigger>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mapping-config{display:grid;gap:12px;border-top:1px solid var(--border);padding-top:14px}
+.mapping-config h3{font-size:15px}
+.mapping-config .mapping-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;align-items:end}
+.mapping-config>.btn{justify-self:start}
+@media(max-width:580px){.mapping-config .mapping-row{grid-template-columns:1fr}}
 .dashboard .usage-body{margin:0}
 .poster-wrap{position:relative}.poster-network{position:absolute;inset-inline-end:8px;top:8px;padding:5px 8px;background:#101722e8;color:white;font-size:11px;border-radius:4px}
 .queue-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:20px;border:1px solid var(--border);border-radius:9px;background:var(--panel)}

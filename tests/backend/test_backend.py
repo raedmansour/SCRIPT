@@ -485,6 +485,35 @@ class BackendTests(TestCase):
             self.assertEqual(call('PUT','/settings/engine',engine).status_code,200)
             self.assertEqual(len(self.transport.requests),1)
 
+    def test_discovered_models_persist_per_provider_configuration(self):
+        self.manager.close()
+        self.transport.handler=lambda req,cancel:response({'data':[{'id':'fixture-model'},{'id':'other-model'}]})
+        with TestClient(create_app(self.config,transport_factory=lambda _:self.transport,background=False)) as client:
+            base='/api/v1'
+            token=client.post(base+'/auth/session',json={'owner_token':self.config.owner_token}).json()['token']
+            headers={'Authorization':'Bearer '+token}
+            for id,key,models in [('first','first-key',['fixture-model','other-model']),('second','second-key',['second-model'])]:
+                self.transport.handler=lambda req,cancel,models=models:response({'data':[{'id':m} for m in models]})
+                draft={'kind':'openai','model':models[0],'secret':key}
+                result=client.post(base+'/providers/'+id+'/connection-test',headers=headers,json=draft).json()
+                self.assertEqual(client.put(base+'/providers/'+id,headers=headers,json={**draft,'verification':result['verification']}).status_code,200)
+            calls=len(self.transport.requests)
+            providers=client.get(base+'/providers',headers=headers).json()
+            self.assertEqual([p['discovered_models'] for p in providers],[['fixture-model','other-model'],['second-model']])
+            self.assertEqual(len(self.transport.requests),calls)
+            # Discovery for the saved connection persists even without a save.
+            self.transport.handler=lambda req,cancel:response({'data':[{'id':'refreshed-model'}]})
+            client.post(base+'/providers/first/connection-test',headers=headers,json={'kind':'openai','model':'fixture-model'})
+            self.assertEqual(client.get(base+'/providers',headers=headers).json()[0]['discovered_models'],['refreshed-model'])
+            calls=len(self.transport.requests)
+        with TestClient(create_app(self.config,transport_factory=lambda _:self.transport,background=False)) as client:
+            providers=client.get(base+'/providers',headers=headers).json()
+            self.assertEqual([p['discovered_models'] for p in providers],[['refreshed-model'],['second-model']])
+            self.assertEqual(len(self.transport.requests),calls)
+            self.assertEqual(providers[0]['model'],'fixture-model')
+            client.delete(base+'/providers/first/credential',headers=headers)
+            self.assertEqual(client.get(base+'/providers',headers=headers).json()[0]['discovered_models'],[])
+
     def test_api_auth_validation_explicit_metadata_and_redaction(self):
         self.manager.close()
         self.transport.handler=lambda req,cancel:response({'data':[{'id':'fixture-model'}]})

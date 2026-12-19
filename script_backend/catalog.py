@@ -390,43 +390,53 @@ class Catalog:
 
     @staticmethod
     def summaries(connection,work_id=None):
-        """Aggregate item readiness from the same persisted associations used by detail."""
+        """Classify each inventory file once, even when linked to multiple episodes."""
         return connection.execute("""
-            SELECT w.id,w.service,w.available,w.metadata,
-              count(m.id) AS total,
-              sum(CASE WHEN m.state='ready' THEN 1 ELSE 0 END) AS ready,
-              sum(CASE WHEN m.state='already-enhanced' THEN 1 ELSE 0 END) AS enhanced,
-              sum(CASE WHEN m.state IN ('both-missing','arabic-missing','english-missing') THEN 1 ELSE 0 END) AS missing,
+            WITH active_links AS (
+              SELECT l.item_id,l.file_id,count(*) OVER (PARTITION BY l.item_id) AS file_count
+              FROM media_links l JOIN media_items i ON i.id=l.item_id AND i.available=1
+              JOIN media_files f ON f.id=l.file_id AND f.available=1
+            ), eligible_links AS (
+              SELECT DISTINCT file_id FROM active_links WHERE file_count=1
+            ), inventory AS (
+              SELECT f.id,f.work_id,f.state,CASE
+                WHEN g.enabled=0 OR g.status<>'synchronized' OR g.last_success IS NULL
+                  OR e.file_id IS NULL OR d.pending_signature IS NOT NULL THEN 'missing'
+                WHEN f.state='already-enhanced' THEN 'completed'
+                WHEN f.state IN ('ready','enhanced-stale','output-unverified') AND json_type(f.pair)='object' AND d.file_id IS NOT NULL THEN 'remaining'
+                ELSE 'missing' END AS category
+              FROM media_files f JOIN media_works w ON w.id=f.work_id AND w.available=1
+              JOIN integrations g ON g.kind=w.service
+              LEFT JOIN eligible_links e ON e.file_id=f.id
+              LEFT JOIN discovery_files d ON d.file_id=f.id
+              WHERE f.available=1
+            )
+            SELECT w.id,w.service,w.available,w.metadata,count(m.id) AS total,
+              count(m.id) AS media_files,
+              sum(CASE WHEN m.category='completed' THEN 1 ELSE 0 END) AS enhanced,
+              sum(CASE WHEN m.category='remaining' THEN 1 ELSE 0 END) AS remaining,
+              sum(CASE WHEN m.category='remaining' AND m.state='ready' THEN 1 ELSE 0 END) AS ready,
+              sum(CASE WHEN m.category='missing' THEN 1 ELSE 0 END) AS missing,
               sum(CASE WHEN m.state IN ('media-unavailable','path-mapping-required','trusted-library-root-required','unsafe-media-path') THEN 1 ELSE 0 END) AS unavailable,
-              sum(CASE WHEN m.file_count=0 THEN 1 ELSE 0 END) AS no_media,
-              sum(CASE WHEN m.file_count>0 AND m.state IN ('media-unavailable','path-mapping-required','trusted-library-root-required','unsafe-media-path') THEN 1 ELSE 0 END) AS inaccessible
-            FROM media_works w LEFT JOIN (
-              SELECT i.id,i.work_id,count(f.id) AS file_count,CASE WHEN i.available=0 OR w2.available=0 OR count(f.id)=0 THEN 'media-unavailable'
-              WHEN count(f.id)>1 THEN 'ambiguous'
-              WHEN (g.enabled=0 OR g.status<>'synchronized' OR g.last_success IS NULL) AND max(f.state) IN ('ready','already-enhanced','enhanced-stale','output-unverified') THEN 'catalog-stale'
-              ELSE max(f.state) END AS state
-              FROM media_items i JOIN media_works w2 ON w2.id=i.work_id
-              JOIN integrations g ON g.kind=w2.service
-              LEFT JOIN media_links l ON l.item_id=i.id LEFT JOIN media_files f ON f.id=l.file_id AND f.available=1
-              WHERE i.available=1 AND w2.available=1
-              GROUP BY i.id
-            ) m ON m.work_id=w.id WHERE (? IS NULL OR w.id=?) GROUP BY w.id
+              sum(CASE WHEN m.state IN ('media-unavailable','path-mapping-required','trusted-library-root-required','unsafe-media-path') THEN 1 ELSE 0 END) AS inaccessible
+            FROM media_works w LEFT JOIN inventory m ON m.work_id=w.id
+            WHERE (? IS NULL OR w.id=?) GROUP BY w.id
         """,(work_id,work_id)).fetchall()
 
     def overview(self):
         with self.db.transaction() as c:
             rows=self.summaries(c)
-            return {key:sum(r[key] or 0 for r in rows) for key in ('total','ready','enhanced','missing','unavailable','no_media','inaccessible')} | {'series':sum(r['service']=='sonarr' and r['available'] for r in rows),'movies':sum(r['service']=='radarr' and r['available'] for r in rows)}
+            return {key:sum(r[key] or 0 for r in rows) for key in ('total','media_files','ready','remaining','enhanced','missing','unavailable','inaccessible')} | {'series':sum(r['service']=='sonarr' and r['available'] for r in rows),'movies':sum(r['service']=='radarr' and r['available'] for r in rows)}
 
     def works(self,kind,offset,limit,query='',sort='library',status='all'):
         with self.db.transaction() as c:
             rows=[]
             for r in self.summaries(c):
                 if r['service']!=kind:continue
-                meta=decode(r['metadata']); meta['monitored']=monitored(c,r['id'],meta); summary={k:r[k] or 0 for k in ('total','ready','enhanced','missing','unavailable','no_media','inaccessible')}
+                meta=decode(r['metadata']); meta['monitored']=monitored(c,r['id'],meta); summary={k:r[k] or 0 for k in ('total','media_files','ready','remaining','enhanced','missing','unavailable','inaccessible')}
                 if query.casefold() not in str(meta.get('title','')).casefold():continue
                 if status=='completed' and not (summary['total'] and summary['enhanced']==summary['total']):continue
-                if status=='incomplete' and summary['enhanced']==summary['total']:continue
+                if status=='incomplete' and (not summary['total'] or summary['enhanced']==summary['total']):continue
                 if status=='missing' and not summary['missing']:continue
                 if status=='unmonitored' and meta.get('monitored') is not False:continue
                 rows.append({'id':r['id'],'available':bool(r['available']),'metadata':meta,'summary':summary})
@@ -465,8 +475,7 @@ class Catalog:
             if not row:
                 fail('not_found')
             meta=decode(row['metadata']); meta['monitored']=monitored(c,id,meta)
-            summary={k:row[k] or 0 for k in ('total','ready','enhanced','missing','unavailable','no_media','inaccessible')}
-            summary['media_files']=c.execute('SELECT count(*) FROM media_files WHERE work_id=? AND available=1',(id,)).fetchone()[0]
+            summary={k:row[k] or 0 for k in ('total','media_files','ready','remaining','enhanced','missing','unavailable','inaccessible')}
             return {'id':row['id'],'available':bool(row['available']),'metadata':meta,'summary':summary}
 
     def monitor(self,id,enabled):
@@ -478,7 +487,19 @@ class Catalog:
 
     def seasons(self,work):
         with self.db.transaction() as c:
-            return [{'season':r[0],'items':r[1]} for r in c.execute('SELECT season,count(*) FROM media_items WHERE work_id=? AND available=1 AND season IS NOT NULL GROUP BY season ORDER BY season',(work,))]
+            return [dict(r) for r in c.execute("""
+                SELECT i.season,count(*) AS items,
+                    sum(CASE WHEN f.file_count=1 AND f.state='ready' AND f.pending=0
+                        AND g.enabled=1 AND g.status='synchronized' AND g.last_success IS NOT NULL THEN 1 ELSE 0 END) AS ready
+                FROM media_items i JOIN media_works w ON w.id=i.work_id AND w.available=1
+                JOIN integrations g ON g.kind=w.service
+                JOIN (SELECT l.item_id,count(*) AS file_count,max(m.state) AS state,
+                    max(CASE WHEN d.file_id IS NULL OR d.pending_signature IS NOT NULL THEN 1 ELSE 0 END) AS pending
+                    FROM media_links l JOIN media_files m ON m.id=l.file_id AND m.available=1
+                    LEFT JOIN discovery_files d ON d.file_id=m.id GROUP BY l.item_id) f ON f.item_id=i.id
+                WHERE i.work_id=? AND i.available=1 AND i.season IS NOT NULL
+                GROUP BY i.season ORDER BY i.season=0,i.season
+            """,(work,))]
 
     def item_view(self,c,row,include_job=False):
         files=[{'id':r['id'],'path':r['path'],'state':r['state'],'metadata':decode(r['metadata']),'pair':decode(r['pair']),'subtitles':decode(r['subtitles']),'choices':{choice['language']:{'name':choice['name'],'digest':choice['digest']} for choice in c.execute('SELECT * FROM subtitle_choices WHERE file_id=?',(r['id'],))}} for r in c.execute('SELECT f.* FROM media_files f JOIN media_links l ON l.file_id=f.id WHERE l.item_id=? AND f.available=1 ORDER BY f.id',(row['id'],))]
@@ -498,7 +519,7 @@ class Catalog:
 
     def items(self,work,season,offset,limit):
         with self.db.transaction() as c:
-            return [self.item_view(c,r,include_job=True) for r in c.execute("SELECT * FROM media_items WHERE work_id=? AND available=1 AND (? IS NULL OR season=?) ORDER BY season,json_extract(metadata,'$.episodeNumber'),id LIMIT ? OFFSET ?",(work,season,season,limit,offset))]
+            return [self.item_view(c,r,include_job=True) for r in c.execute("SELECT i.* FROM media_items i WHERE i.work_id=? AND i.available=1 AND (? IS NULL OR i.season=?) AND EXISTS (SELECT 1 FROM media_links l JOIN media_files f ON f.id=l.file_id AND f.available=1 WHERE l.item_id=i.id) ORDER BY i.season=0,i.season,json_extract(i.metadata,'$.episodeNumber'),i.id LIMIT ? OFFSET ?",(work,season,season,limit,offset))]
 
     def detail(self,id):
         with self.db.transaction() as c:
@@ -510,7 +531,7 @@ class Catalog:
         with self.db.transaction() as c:
             ids=set(items)
             for work in works:
-                ids.update(r[0] for r in c.execute('SELECT id FROM media_items WHERE work_id=? AND (? IS NULL OR season=?)',(work,season,season)))
+                ids.update(r[0] for r in c.execute('SELECT i.id FROM media_items i WHERE i.work_id=? AND i.available=1 AND (? IS NULL OR i.season=?) AND EXISTS (SELECT 1 FROM media_links l JOIN media_files f ON f.id=l.file_id AND f.available=1 WHERE l.item_id=i.id)',(work,season,season)))
             if len(ids)>5000: fail('scope_too_large')
             counts={}; pairs={}
             for id in sorted(ids):
