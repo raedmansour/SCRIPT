@@ -53,7 +53,14 @@ Replace the example with the actual trusted endpoint and use it in Engine. Apply
 - A readable and writable host media directory for media and SRT sidecars. An empty directory is sufficient for first-run setup.
 - Local persistent storage for the database, encrypted vault and backups.
 
-The current installation workflow builds `script:1.0.0` locally from this source checkout. Python and Node.js are installed inside the Docker build stages. The clean installation has been verified on Docker Desktop for Windows using Linux x86-64 containers. Other Docker host environments and architectures have not been independently verified. A public registry image and external release have not been published.
+The source-build workflow builds `script:1.0.0` locally from this source checkout. Python and Node.js are installed inside the Docker build stages. The clean installation has been verified on Docker Desktop for Windows using Linux x86-64 containers. Other Docker host environments and architectures have not been independently verified.
+
+Clone the public repository:
+
+```sh
+git clone https://github.com/raedmansour/SCRIPT.git
+cd SCRIPT
+```
 
 From the repository directory on Linux or macOS:
 
@@ -180,3 +187,7 @@ npm.cmd run build
 ```
 
 See [local operation](docs/stage05-frontend.md#local-operation) for backend and Vite startup, and the [implementation guide](IMPLEMENTATION_GUIDE.md) for detailed architecture, historical verification and release notes. Optional historical tests requiring private subtitle fixtures skip when those files are absent.
+
+## License
+
+SCRIPT is available under the [MIT License](LICENSE). Third-party dependencies and media artwork retain their respective rights and licenses.
