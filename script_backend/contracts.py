@@ -103,6 +103,9 @@ class Price(StrictModel):
     output_per_million: Decimal = Field(ge=0,max_digits=18,decimal_places=8)
     cached_per_million: Decimal | None = Field(default=None,ge=0,max_digits=18,decimal_places=8)
     cache_write_per_million: Decimal | None = Field(default=None,ge=0,max_digits=18,decimal_places=8)
+    off_peak_factor: Decimal | None = Field(default=None,gt=0,le=1,max_digits=9,decimal_places=8)
+    peak_weekdays: list[int] = Field(default_factory=list,max_length=7)
+    peak_windows_utc: list[tuple[int,int]] = Field(default_factory=list,max_length=24)
 
 
 class EngineSettings(StrictModel):

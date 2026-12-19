@@ -34,5 +34,21 @@ class AccountingTest(unittest.TestCase):
         with self.assertRaises(EngineError):ledger.reserve('b','p','model',Tokens(100,10),self.pricing,BudgetLimits(monthly=Decimal('1')),metered=True)
         with self.assertRaises(EngineError):ledger.reserve('a','p','model',Tokens(100,10),self.pricing,BudgetLimits(job=Decimal('1')),metered=True)
 
+    def test_time_based_calculation_reserves_peak_and_settles_off_peak(self):
+        price=Pricing('deepseek','deepseek-flash','USD','fixture rates',date(2026,12,19),Decimal('.30'),Decimal('1.20'),Decimal('.006'),Decimal('.30'),Decimal('.5'),(0,1,2,3,4),((1,4),(6,10)))
+        tokens=Tokens(1000,100,200)
+        saturday=datetime(2026,12,19,8,tzinfo=timezone.utc)
+        monday=datetime(2026,12,21,8,tzinfo=timezone.utc)
+        crossing=datetime(2026,12,21,5,59,59,tzinfo=timezone.utc)
+        peak=Decimal('.0003612')
+        self.assertEqual(price.calculate(tokens,at=monday,duration=5).amount,peak)
+        self.assertEqual(price.calculate(tokens,at=crossing,duration=5).amount,peak)
+        self.assertEqual(price.calculate(tokens,at=saturday,duration=5).amount,peak/2)
+        ledger=UsageLedger(lambda:saturday)
+        reservation=ledger.reserve('job','deepseek','deepseek-flash',Tokens(1000,100),price,BudgetLimits(monthly=Decimal('2')),metered=True)
+        self.assertEqual(reservation.estimated_cost.amount,Decimal('.00042'))
+        self.assertEqual(ledger.settle(reservation,duration=5,retry=False,tokens=tokens,pricing=price).calculated_cost.amount,peak/2)
+        self.assertIsNone(ledger.summary().actual_billing)
+
 
 if __name__=='__main__':unittest.main()

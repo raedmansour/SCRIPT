@@ -8,7 +8,7 @@ from decimal import Decimal
 from datetime import date
 
 from script_engine import *
-from script_engine.pipeline import prepare,batches,validate_response
+from script_engine.pipeline import prepare,batches,validate_response,reconstruct,estimate_input
 from script_engine.subtitles import format_arabic,serialize
 from script_engine.storage import output_name
 from fixtures import FixtureProject,FixtureHandler,request_targets,chat_response,response,srt
@@ -65,6 +65,72 @@ class SubtitleTests(unittest.TestCase):
         r=analyze(ar,en,PairEvidence(True));at={x.arabic_id:x.method for x in r.attributions}
         self.assertEqual(at,{'1':'explicit-turn-split','2':'explicit-turn-split','3':'explicit-turn-merge'});self.assertTrue(any(g.arabic_ids==('4','5') and g.english_ids==('4',) for g in r.groups))
         plan=prepare(ar,en,r,EngineOptions(timing=TimingStrategy.ARABIC));self.assertEqual(set(plan.preserved),{'4','5'})
+
+
+class SelectiveEnhancementTests(unittest.TestCase):
+    def setUp(self):
+        self.ar=parse_srt(srt([
+            (1,1000,3000,'<i>أنت على حق.</i>'),(2,10000,14000,'لا تقل هذا.'),
+            (3,20000,22000,'لم يكن'),(4,22000,24000,'ذلك مضحكاً.'),
+            (5,30000,32000,'جملة عربية بلا مرجع.'),(6,45000,47000,'يا رجل، حقاً؟'),
+            (7,55000,57000,'هذا كلام فارغ.'),(8,80000,82000,'يا لها من فكرة رائعة.'),
+            (9,85000,87000,'[ضحك]'),(10,90000,92000,'اكسر ساقاً!'),
+            (11,95000,98000,'كنت مصرفياً، لكنني تركت العمل.'),(12,100000,104000,'هل أنت سعيد برؤيتي؟')]))
+        self.en=parse_srt(srt([
+            (1,1000,3000,'You are right.'),(2,10000,11900,"Don't say that"),
+            (3,11900,14000,'damn thing again.'),(4,20000,24000,'That was not funny.'),
+            (5,45000,47000,'Man, seriously?'),(6,55000,57000,'That is bullshit.'),
+            (7,80000,82000,'What a wonderful idea.'),(8,90000,92000,'Break a leg!'),
+            (9,95000,98000,'I used to be a banker, but I lost interest.'),
+            (10,100000,104000,'Is that a gun in your pocket, or are you just happy to see me?')]))
+        anchors=(Anchor('1','1'),Anchor('6','5'),Anchor('8','7'))
+        self.alignment=analyze(self.ar,self.en,PairEvidence(True,anchors))
+        self.options=EngineOptions(timing=TimingStrategy.ARABIC,batch_size=3,context_cues=2)
+        self.plan=prepare(self.ar,self.en,self.alignment,self.options,acknowledge_unmatched=True)
+        self.work=batches(self.plan,self.options)
+
+    def test_groups_are_bounded_and_context_gaps_preserved(self):
+        self.assertEqual({target.cue.id:target.attribution for target in self.plan.targets}['2'],'contextual-merge')
+        group=next(b for b in self.work if any(t.cue.id=='3' for t in b.targets))
+        self.assertIn('4',{t.cue.id for t in group.targets})
+        payload=json.loads(group.request.user)
+        self.assertEqual(payload['shared_alignment_groups']['3']['target_ids'],['3','4'])
+        self.assertEqual(self.plan.preserved['5'],'جملة عربية بلا مرجع.')
+        self.assertEqual(self.plan.preserved['9'],'[ضحك]')
+        self.assertTrue(all(len(b.targets)<=self.options.batch_size and estimate_input(b.request)<=self.options.max_input_estimate for b in self.work))
+        self.assertTrue(any('5' in [c['id'] for c in json.loads(b.request.user).get('intervening_context_only',[])] for b in self.work))
+
+    def test_mock_selective_corrections_and_keep_exact_original_slots(self):
+        corrections={'2':'لا تكرر هذا الكلام اللعين.','7':'هذا محض هراء.','8':'يا لها من فكرة عبقرية حقاً.',
+                     '10':'بالتوفيق!','11':'كنت مصرفياً، لكن الفائدة لم تعد تهمني.','12':'أهذا مسدس في جيبك، أم أنك سعيد برؤيتي؟'}
+        texts=dict(self.plan.preserved)
+        for batch in self.work:
+            self.assertIn('Modern Standard Arabic',batch.request.system)
+            self.assertIn('target relatives without source support',batch.request.system)
+            self.assertIn('sarcasm',batch.request.system)
+            self.assertIn('innuendo',batch.request.system)
+            rows=[{'id':t.cue.id,'decision':'translate' if t.cue.id in corrections else 'keep','text':corrections.get(t.cue.id,'')} for t in batch.targets]
+            for row in rows:
+                if row['id']=='1':row.update(decision='translate',text='أنت على حق.')
+            texts.update(validate_response(json.dumps({'cues':rows}),batch,self.options).texts)
+        final,_=reconstruct(self.plan,texts,self.options)
+        self.assertEqual([(c.id,c.timestamp) for c in final],[(c.id,c.timestamp) for c in self.ar.cues])
+        self.assertEqual(final[0].text,self.ar.cues[0].text)
+        self.assertEqual(final[4].text,self.ar.cues[4].text)
+        self.assertEqual(final[8].text,self.ar.cues[8].text)
+        self.assertEqual(final[1].text,corrections['2'])
+        self.assertEqual(parse_srt(serialize(final)).cues,final)
+        texts.pop('1');assert_error(self,ErrorCode.INVALID_RESPONSE,lambda:reconstruct(self.plan,texts,self.options))
+
+    def test_uncertain_group_preserves_whole_original_and_rejects_duplicate(self):
+        batch=next(b for b in self.work if any(t.cue.id=='3' for t in b.targets))
+        rows=[{'id':t.cue.id,'decision':'translate' if t.cue.id=='3' else 'uncertain' if t.cue.id=='4' else 'keep','text':'لم يكن الأمر' if t.cue.id=='3' else ''} for t in batch.targets]
+        result=validate_response(json.dumps({'cues':rows}),batch,self.options)
+        self.assertEqual({k:result.texts[k] for k in ('3','4')},{c.id:c.text for c in self.ar.cues if c.id in ('3','4')})
+        self.assertEqual(set(result.withheld),{'3','4'})
+        for row in rows:
+            if row['id'] in ('3','4'):row.update(decision='translate',text='لم يكن هذا مضحكاً.')
+        assert_error(self,ErrorCode.INVALID_RESPONSE,lambda:validate_response(json.dumps({'cues':rows}),batch,self.options))
 
 
 class PipelineTests(unittest.TestCase):

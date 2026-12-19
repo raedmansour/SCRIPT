@@ -1,7 +1,7 @@
 """Provider-neutral token and spending records. Unknown values are never coerced to zero."""
 from __future__ import annotations
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from threading import RLock
 from uuid import uuid4
@@ -51,12 +51,22 @@ class Pricing:
     output_per_million: Decimal
     cached_per_million: Decimal | None = None
     cache_write_per_million: Decimal | None = None
+    off_peak_factor: Decimal | None = None
+    peak_weekdays: tuple[int,...] = ()
+    peak_windows_utc: tuple[tuple[int,int],...] = ()
 
     def __post_init__(self):
         if not self.provider_id or not self.model or not self.source or not isinstance(self.effective_date,date) or not re.fullmatch(r'[A-Z]{3}',self.currency) or self.input_per_million is None or self.output_per_million is None or not all(_nonnegative(v) for v in (self.input_per_million,self.output_per_million,self.cached_per_million,self.cache_write_per_million)):
             raise ValueError('Invalid pricing configuration.')
+        if self.off_peak_factor is not None:
+            if not _nonnegative(self.off_peak_factor) or not 0<self.off_peak_factor<=1 or not self.peak_weekdays or not self.peak_windows_utc:
+                raise ValueError('Invalid time-based pricing factor.')
+            if any(type(day) is not int or not 0<=day<=6 for day in self.peak_weekdays) or any(type(start) is not int or type(end) is not int or not 0<=start<end<=24 for start,end in self.peak_windows_utc):
+                raise ValueError('Invalid UTC peak pricing schedule.')
+        elif self.peak_weekdays or self.peak_windows_utc:
+            raise ValueError('A peak schedule requires an off-peak factor.')
 
-    def calculate(self,tokens: Tokens) -> Money | None:
+    def calculate(self,tokens: Tokens,*,at: datetime|None=None,duration: float|None=None) -> Money | None:
         if tokens.input is None or tokens.output is None:return None
         cached,write=tokens.cached_input,tokens.cache_write
         cached_rate=self.cached_per_million;write_rate=self.cache_write_per_million
@@ -67,6 +77,13 @@ class Pricing:
         if (write or 0)>0 and write_rate is None:return None
         cached=cached or 0;write=write or 0
         value=(Decimal(tokens.input-cached-write)*self.input_per_million+Decimal(cached)*(cached_rate or Decimal(0))+Decimal(write)*(write_rate or Decimal(0))+Decimal(tokens.output)*self.output_per_million)/Decimal(1_000_000)
+        # Always reserve at peak rates. Apply an off-peak discount to calculated
+        # usage only if the entire known short request lies outside peak hours.
+        # Unmodelled holiday exceptions conservatively retain the peak amount.
+        if self.off_peak_factor is not None and at is not None and at.tzinfo is not None and duration is not None and 0<=duration<3600:
+            start=at.astimezone(timezone.utc);end=start+timedelta(seconds=duration)
+            def peak(stamp):return stamp.weekday() in self.peak_weekdays and any(a<=stamp.hour<b for a,b in self.peak_windows_utc)
+            if not peak(start) and not peak(end):value*=self.off_peak_factor
         return Money(value,self.currency)
 
     def reserve_estimate(self,tokens: Tokens) -> Money | None:
@@ -169,7 +186,7 @@ class UsageLedger:
     def settle(self,reservation,*,duration, retry, tokens=None, pricing=None,reported_cost=None,error=None,resolved_model=None,upstream=None):
         with self._lock:
             if self._outstanding.pop(reservation.id,None)!=reservation:raise ValueError('Unknown accounting reservation.')
-            calculated=pricing.calculate(tokens) if pricing and tokens else None
+            calculated=pricing.calculate(tokens,at=reservation.timestamp,duration=duration) if pricing and tokens else None
             record=UsageRecord(reservation,duration,retry,tokens,calculated,reported_cost,error=error,resolved_model=resolved_model,upstream=upstream)
             self._records[reservation.id]=record
             return record

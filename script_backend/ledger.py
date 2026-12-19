@@ -40,7 +40,8 @@ def pricing(data):
     if data is None:
         return None
     return Pricing(data['provider_id'], data['model'], data['currency'], data['source'], date.fromisoformat(data['effective_date']),
-                   *(Decimal(data[k]) if data.get(k) is not None else None for k in ('input_per_million','output_per_million','cached_per_million','cache_write_per_million')))
+                   *(Decimal(data[k]) if data.get(k) is not None else None for k in ('input_per_million','output_per_million','cached_per_million','cache_write_per_million','off_peak_factor')),
+                   tuple(data.get('peak_weekdays',())),tuple(tuple(window) for window in data.get('peak_windows_utc',())))
 
 
 class DurableLedger:

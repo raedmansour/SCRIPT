@@ -68,6 +68,7 @@ class Attribution:
     english_ids: tuple[str,...]
     english: str = field(repr=False)
     method: str
+    group_ids: tuple[str,...] = ()
 
 
 @dataclass(frozen=True)
@@ -207,6 +208,40 @@ def _attributions(groups,edges,arabic,english):
             if a.turns==2 and all(e.dialogue and e.turns==1 and by[a.id,e.id].english_coverage>=.55 for e in sources):
                 text='\n'.join('- '+' '.join(e.dialogue.splitlines()).lstrip('-–— ') for e in sources)
                 result.append(Attribution(a.id,g.english_ids,text,'explicit-turn-merge'))
+    return tuple(result)
+
+
+def contextual_attributions(alignment: Alignment,arabic: Subtitle,english: Subtitle,max_group_size: int):
+    """Offer complete, tightly aligned single-turn groups as shared evidence.
+
+    Individual split/merge attribution remains preferred. Timing alone cannot
+    identify speakers or divide a sentence among several slots, so the model
+    must validate the existing allocation against the whole reference group.
+    """
+    aa={c.id:c for c in arabic.cues};ee={c.id:c for c in english.cues}
+    indices_a={c.id:i for i,c in enumerate(arabic.cues)}
+    indices_e={c.id:i for i,c in enumerate(english.cues)}
+    edges={(edge.arabic_id,edge.english_id):edge for edge in alignment.edges}
+    selected={a.arabic_id for a in alignment.attributions};result=[]
+    if not alignment.timeline.reliable_conversion:
+        return ()
+    for group in alignment.groups:
+        if not group.arabic_ids or not group.english_ids or group.shape=='1:1' or len(group.arabic_ids)>max_group_size or selected.intersection(group.arabic_ids):
+            continue
+        ar=[aa[i] for i in group.arabic_ids];en=[ee[i] for i in group.english_ids]
+        if not all(c.dialogue and c.turns==1 for c in ar+en):continue
+        if any(indices_a[b.id]!=indices_a[a.id]+1 for a,b in zip(ar,ar[1:])) or any(indices_e[b.id]!=indices_e[a.id]+1 for a,b in zip(en,en[1:])):continue
+        coverage_a=[sum(edges[a.id,e.id].arabic_coverage for e in en if (a.id,e.id) in edges) for a in ar]
+        coverage_e=[sum(edges[a.id,e.id].english_coverage for a in ar if (a.id,e.id) in edges) for e in en]
+        # Require most of every slot to be covered and corroborating group
+        # boundaries; a neighboring cue or incidental overlap is insufficient.
+        if min(coverage_a+coverage_e)<.65:continue
+        timeline=alignment.timeline
+        if abs(timeline.english_ms(ar[0].start_ms)-en[0].start_ms)>750 or abs(timeline.english_ms(ar[-1].end_ms)-en[-1].end_ms)>750:continue
+        reference='\n'.join(c.dialogue for c in en)
+        method='contextual-merge' if len(ar)==1 else 'contextual-group'
+        group_ids=group.arabic_ids if len(ar)>1 else ()
+        result.extend(Attribution(c.id,group.english_ids,reference,method,group_ids) for c in ar)
     return tuple(result)
 
 
