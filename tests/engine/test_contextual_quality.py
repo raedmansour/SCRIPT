@@ -1,0 +1,176 @@
+"""Synthetic evidence/decision contracts for varied dialogue, not linguistic AI benchmarks."""
+import json
+import unittest
+from datetime import date
+from decimal import Decimal
+
+from script_engine import (Anchor, BudgetLimits, EngineError, EngineOptions, ErrorCode,
+                           PairEvidence, Pricing, TimingStrategy, analyze, parse_srt)
+from script_engine.pipeline import (batches, estimate_input, prepare, reconstruct,
+                                    review_batch, validate_response)
+from fixtures import FixtureProject, srt
+
+
+def response(batch, decisions, default='keep'):
+    return json.dumps({'cues':[{'id':t.cue.id,'decision':decisions.get(t.cue.id,(default,''))[0],
+                               'text':decisions.get(t.cue.id,(default,''))[1]} for t in batch.targets]},ensure_ascii=False)
+
+
+class ContextualQualityTests(unittest.TestCase):
+    def pair(self, rows, batch_size=2):
+        a=parse_srt(srt([(i,start,end,ar) for i,start,end,ar,en in rows]))
+        e=parse_srt(srt([(i,start,end,en) for i,start,end,ar,en in rows]))
+        opts=EngineOptions(timing=TimingStrategy.ARABIC,batch_size=batch_size)
+        plan=prepare(a,e,analyze(a,e,PairEvidence(True)),opts,acknowledge_unmatched=True)
+        return a,e,opts,plan,batches(plan,opts)
+
+    def test_bilingual_context_roles_idioms_and_recurring_terms_across_batches(self):
+        # Independent hospital, spaceflight, courtroom and theatre conversations.
+        rows=[(1,1000,4000,'أنا طبيبة السفينة.','I am the ship doctor.'),
+              (2,4200,6500,'هل أجريت الفحص؟','Did you run the blood test?'),
+              (3,6700,9200,'بل أنت من فحصتني.','No, I examined you.'),
+              (4,9400,12000,'ذلك الأحمق تركها وحدها.','That bastard left her alone.'),
+              (5,12200,15000,'يا للروعة، محطمة مجدداً.','Oh, brilliant. Broken again.'),
+              (6,15200,18000,'حسناً، لن نبلغ المدعي العام.','Fine, we won’t tell the prosecutor.'),
+              (7,50000,53000,'أُودع السجن في المقاطعة.','He did time in county.'),
+              (8,53200,56000,'دائرة المحكمة تستعد.','The circuit court is in session.'),
+              (9,56200,59000,'أريد استرداد استثماري.','I want my investment back.'),
+              (10,59200,62000,'حان وقت العرض.','It’s showtime.'),
+              (11,62200,65000,'بالتوفيق!','Break a leg!'),
+              (12,65200,68000,'أُعدت نتيجة فحص الدم.','We have the blood test result.'),
+              (13,68200,71000,'إنها كناية عن كاساندرا.','She is our Cassandra.'),
+              (14,71200,74000,'"نشيد المساء"','(THEME SONG PLAYING)')]
+        a,e,opts,plan,work=self.pair(rows)
+        self.assertIn('14',plan.preserved)
+        batch=next(b for b in work if any(t.cue.id=='3' for t in b.targets))
+        p=json.loads(batch.request.user)
+        self.assertIn('2',{r['id'] for r in p['bilingual_context_only']['english']})
+        self.assertIn('2',{r['id'] for r in p['bilingual_context_only']['arabic']})
+        self.assertNotIn('3',{r['id'] for r in p['bilingual_context_only']['arabic']})
+        self.assertIn('third-party insult',batch.request.system)
+        self.assertIn('gender, number, tense',batch.request.system)
+        self.assertIn('medical, legal, financial',batch.request.system)
+        self.assertIn('sarcastic effect',batch.request.system)
+        self.assertTrue(any('blood test' in b.request.user and 'recurring_reference_context_only' in b.request.user for b in work))
+        self.assertTrue(all(estimate_input(b.request)<=opts.max_input_estimate for b in work))
+        # Context IDs remain forbidden output, regardless of the mock's interpretation.
+        with self.assertRaises(EngineError):
+            validate_response(json.dumps({'cues':[{'id':'2','decision':'keep','text':''}]}),batch,opts)
+
+    def test_selective_review_accept_revert_correct_uncertain_with_exact_original(self):
+        rows=[(1,1000,5000,'\u202bأنا من فحصتك.','I examined you.'),
+              (2,5100,9100,'ذلك الوغد تركها.','That bastard left her.'),
+              (3,9200,13200,'يا لها من فكرة رائعة.','Oh, brilliant. A flat tire.'),
+              (4,13300,17300,'أحضر دواء (ليلى).','Bring Layla’s medication.'),
+              (5,17400,21400,'اكسر ساقاً!','Break a leg!'),
+              (6,21500,25500,'شكراً جزيلاً.','Thank you very much.')]
+        a,e,opts,plan,work=self.pair(rows,6)
+        batch=work[0]; self.assertEqual(len(batch.targets),6)
+        first=validate_response(response(batch,{'1':('translate','أنت من فحصتني.'),'2':('translate','أيها الوغد، تركتها.'),'3':('translate','يا لها من فكرة سيئة.'),'5':('translate','بالتوفيق!')}),batch,opts)
+        selected=review_batch(batch,plan,opts,first)
+        self.assertEqual([t.cue.id for t in selected.targets],['1','2','3','4','5'])
+        payload=json.loads(selected.request.user)
+        self.assertTrue(all({'english_reference','existing_arabic','review_candidate'}<=set(t) for t in payload['target_cues']))
+        reviewed=validate_response(response(selected,{'1':('keep_original',''),'2':('correct','لقد تركها ذلك الوغد!'),'3':('uncertain',''),'4':('accept',''),'5':('accept','')}),selected,opts,first.texts)
+        self.assertEqual(reviewed.texts['1'],a.cues[0].text)
+        self.assertEqual(reviewed.texts['2'],'لقد تركها ذلك الوغد!')
+        self.assertEqual(reviewed.texts['3'],a.cues[2].text)
+        self.assertIn('3',reviewed.withheld)
+        self.assertEqual(reviewed.texts['4'],a.cues[3].text)
+        self.assertEqual(validate_response(json.dumps(reviewed.response),selected,opts,first.texts).texts,reviewed.texts)
+        final,_=reconstruct(plan,{**first.texts,**reviewed.texts},opts)
+        self.assertEqual(final[4].text,'بالتوفيق!')
+        self.assertEqual(final[5].text,a.cues[5].text)
+        self.assertEqual([(c.id,c.timestamp) for c in final],[(c.id,c.timestamp) for c in a.cues])
+
+    def test_caption_only_lyrics_labels_and_readability_guard(self):
+        rows=[(1,1000,2000,'"كلمات أغنية"','(POP SONG PLAYING)'),
+              (2,2100,3100,'"نغمة أخرى"','♪ A song ♪'),
+              (3,3200,4200,'علامة','[DOOR OPENING]'),
+              (4,4300,5300,'\u202bنعم.','Yes.'),
+              (5,5400,9400,'\u202bتوقف.','CAPTAIN: Stop it!'),
+              (6,9500,13500,'سننجو.','We’ll survive. (CD SKIPPING)'),
+              (7,13600,17600,'عنوان','TITLE CARD: Two years later')]
+        a,e,opts,plan,work=self.pair(rows,3)
+        self.assertEqual(set(plan.preserved),{'1','2','3','7'})
+        batch=work[0]
+        result=validate_response(response(batch,{'4':('translate','نعم، بالطبع هذا صحيح تماماً الآن.'),'5':('translate','كفى!')}),batch,opts)
+        self.assertEqual(result.texts['4'],a.cues[3].text)
+        self.assertIn('4',result.withheld)
+        self.assertEqual(result.texts['5'],'\u202bكفى!')
+        self.assertIn('CAPTAIN',batch.request.user)
+        for malformed in ('هذه کلمة','هذا Жرف','نعم\u202e'):
+            with self.subTest(malformed=malformed),self.assertRaises(EngineError):
+                validate_response(response(batch,{'5':('translate',malformed)}),batch,opts)
+
+    def test_contextual_regression_situations_reviewer_can_reject_or_accept(self):
+        # Each mock supplies a judgment only after receiving the source evidence;
+        # no lexical rule is asserted to understand these semantic distinctions.
+        situations=[
+            ('The witness identified a suspect.','Are you pinning this on me?','The detective wants a name.','أتتهمني بذلك؟','أتوجه اللوم إليّ؟'),
+            ('Our clients have all left.','I need to get my business back.','We need revenue this month.','علي استعادة نشاطي التجاري.','علي استعادة مكانتي.'),
+            ('What is the resort like?','Detroit with palm trees.','The same traffic, of course.','إنها ديترويت لكن بنخيل.','إنها نخيل ديترويت.'),
+            ('My daughter might see a counselor.','Like the way I see you.','She would never tell me.','كما أقابلك أنا.','كما تقابلني أنت.'),
+            ('Who leaked the documents?','He did, the bastard.','His testimony is on record.','هو من فعل، ذلك الوغد.','هو فعل، أيها الوغد.'),
+            ('I really appreciate the help.','Damn right.','You can count on us.','بكل تأكيد.','اللعنة الصحيحة.'),
+            ('We have a million shares.','What is our play on this stock?','We can sell after the rally.','ما خطتنا لهذا السهم؟','ما خدعتنا ضد السهم؟'),
+            ('The guests look lovely by the fire.','Even better on a barbecue skewer.','That was a terrible joke.','سيبدون أجمل على سيخ الشواء.','إنهم أرذل على السيخ.'),
+            ('The burner was left on.','Why heat your drugs here?','You could have set us on fire.','لم تحضر مخدراتك هنا؟','لم تطهو بضاعتك هنا؟'),
+            ('The inmate was in county jail.','They were bleeding him dry.','He had no money left.','كانوا يستنزفون أمواله.','كانوا يضربونه حتى يجف.'),
+            ('The crew offers dangerous work.','Do you two take people out?','The boss never gets his hands dirty.','هل تقتلان الناس معاً؟','هل تستمتعان معاً؟'),
+        ]
+        for preceding,source,following,original,proposal in situations:
+            with self.subTest(source=source):
+                rows=[(1,1000,4000,'استمع إليّ.',preceding),(2,4100,8100,original,source),(3,8200,12000,'فهمت الآن.',following)]
+                a,e,opts,plan,work=self.pair(rows,1)
+                batch=work[1]
+                payload=json.loads(batch.request.user)
+                self.assertEqual(payload['target_cues'][0]['english_reference'],source)
+                self.assertEqual([r['dialogue'] for r in payload['bilingual_context_only']['english']],[preceding,following])
+                first=validate_response(response(batch,{'2':('translate',proposal)}),batch,opts)
+                selected=review_batch(batch,plan,opts,first)
+                self.assertIsNotNone(selected)
+                self.assertEqual(validate_response(response(selected,{'2':('keep_original','')}),selected,opts,first.texts).texts['2'],original)
+
+    def test_review_request_and_budget_caps_prevent_partial_publication(self):
+        with FixtureProject() as p:
+            opts=EngineOptions(timing=TimingStrategy.ARABIC,batch_size=2,review=True,max_requests=1)
+            engine,transport=p.engine();job=p.job(options=opts)
+            with self.assertRaises(EngineError) as exc:engine.process(job)
+            self.assertEqual(exc.exception.code,ErrorCode.REQUEST_LIMIT)
+            self.assertEqual(len(transport.requests),1)
+            self.assertFalse(list(p.out.glob('*.srt')))
+        with FixtureProject() as p:
+            price=Pricing('fixture','fixture-model','USD','Synthetic pricing',date(2026,1,1),Decimal('1'),Decimal('2'),Decimal('.5'),Decimal('1'))
+            opts=EngineOptions(timing=TimingStrategy.ARABIC,batch_size=2,review=True)
+            a,e=map(lambda path:parse_srt(path.read_bytes()),(p.a,p.e))
+            plan=prepare(a,e,analyze(a,e,PairEvidence(True)),opts);batch=batches(plan,opts)[0]
+            # The first request is affordable; the review reservation is not.
+            from script_engine.accounting import Tokens
+            initial=price.reserve_estimate(Tokens(input=estimate_input(batch.request),output=batch.request.max_output_tokens)).amount
+            engine,transport=p.engine();job=p.job(options=opts,budget=BudgetLimits(job=initial),pricing=price)
+            with self.assertRaises(EngineError) as exc:engine.process(job)
+            self.assertEqual(exc.exception.code,ErrorCode.BUDGET)
+            self.assertLessEqual(len(transport.requests),2)
+            self.assertFalse(list(p.out.glob('*.srt')))
+
+    def test_mixed_turn_group_carries_complete_ordered_reference(self):
+        a=parse_srt(srt([(1,1000,3000,'وصلوا.'),(2,10000,13000,'- من كان يقود؟\n- زميلتي.'),(3,13200,17000,'كنا ننزف نقوده.'),(4,30000,33000,'عادوا.'),(5,41000,44000,'شكراً.')]))
+        e=parse_srt(srt([(1,1000,3000,'They arrived.'),(2,10000,11700,'Who was driving?'),(3,11750,14000,'- My colleague.\n- We were bleeding him'),(4,14100,17000,'dry.'),(5,30000,33000,'They came back.'),(6,41000,44000,'Thanks.')]))
+        alignment=analyze(a,e,PairEvidence(True,(Anchor('1','1'),Anchor('4','5'),Anchor('5','6'))))
+        opts=EngineOptions(timing=TimingStrategy.ARABIC,batch_size=2)
+        plan=prepare(a,e,alignment,opts)
+        group=next(b for b in batches(plan,opts) if b.targets[0].cue.id=='2')
+        self.assertEqual([t.attribution for t in group.targets],['contextual-turn-group']*2)
+        payload=json.loads(group.request.user)
+        self.assertEqual(payload['shared_alignment_groups']['2']['english_reference'],'Who was driving?\n- My colleague.\n- We were bleeding him\ndry.')
+        result=validate_response(response(group,{'2':('keep',''),'3':('translate','كنا نستنزف أمواله.')}),group,opts)
+        self.assertEqual(result.texts['3'],'كنا نستنزف أمواله.')
+        uncertain=validate_response(response(group,{'2':('uncertain',''),'3':('translate','كنا نستنزف أمواله.')}),group,opts)
+        self.assertEqual(uncertain.texts,{'2':a.cues[1].text,'3':a.cues[2].text})
+        selected=review_batch(group,plan,opts,result)
+        reviewed=validate_response(response(selected,{'2':('accept',''),'3':('keep_original','')}),selected,opts,result.texts)
+        self.assertEqual(reviewed.texts,uncertain.texts)
+
+
+if __name__=='__main__':unittest.main()

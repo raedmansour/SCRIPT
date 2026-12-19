@@ -10,7 +10,7 @@ from .accounting import UsageLedger,UsageSummary,Tokens
 from .alignment import Alignment,Discrepancy,analyze
 from .contracts import Job,Progress
 from .errors import Cancellation,EngineError,ErrorCode
-from .pipeline import PROMPT_VERSION,prepare,batches,review_request,estimate_input,validate_response,reconstruct
+from .pipeline import PROMPT_VERSION,prepare,batches,review_batch,estimate_input,validate_response,reconstruct
 from .storage import MemoryBatchCache,JobRegistry,OutputDirectory,OutputReceipt,fingerprint
 from .subtitles import read_srt
 
@@ -121,15 +121,17 @@ class SubtitleEngine:
             for batch in work:
                 report('batch-processing');result=execute(batch,batch.request,'translation');completed+=1;report('batch-complete')
                 withheld.extend(result.withheld)
-                if job.options.review:
-                    reviewed=execute(batch,review_request(batch,plan,job.options,result.texts),'review',result.texts);completed+=1;report('review-complete')
-                    # An initial uncertain Arabic attribution remains preserved.
-                    preserved={i:result.texts[i] for i in result.withheld}
-                    texts.update(reviewed.texts)
-                    texts.update(preserved)
-                    withheld.extend(reviewed.withheld)
-                    continue
                 texts.update(result.texts)
+                if job.options.review:
+                    selected=review_batch(batch,plan,job.options,result)
+                    if selected is not None:
+                        reviewed=execute(selected,selected.request,'review',result.texts);completed+=1;report('review-complete')
+                        texts.update(reviewed.texts)
+                        resolved={row['id'] for row in reviewed.response['cues'] if row['decision']=='correct'}
+                        withheld[:]=[i for i in withheld if i not in resolved]
+                        withheld.extend(reviewed.withheld)
+                    else:
+                        phase_total-=1
             cancellation.check();final,warnings=reconstruct(plan,texts,job.options)
             if arabic.overlaps:warnings+=(('arabic','source_timing_overlap'),)
             if english.overlaps:warnings+=(('english','source_timing_overlap'),)

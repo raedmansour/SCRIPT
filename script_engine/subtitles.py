@@ -12,6 +12,10 @@ _STYLE = re.compile(r'\{(?:Typesetting)?\\[^}]*\}|</?(?:i|b|u|s|font)(?:\s[^<>]*
 # Only recognizable sound descriptions are stripped; unknown bracketed speech is evidence.
 _SOUND = r'(?:laugh(?:s|ing|ter)?|sighs?|music|doorbell|cry(?:ing|s)?|scream(?:ing|s)?|applause|footsteps|phone ringing|gunshot|cough(?:s|ing)?|sound of|صوت|يضحك|ضحك|موسيقى|تصفيق|رنين|صراخ|بكاء|تنهد)'
 _SDH = re.compile(r'(?:\[\s*'+_SOUND+r'\b[^\]\n]*\]|\(\s*'+_SOUND+r'\b[^()\n]*\))',re.I)
+_CAPTION = re.compile(r'[\[(]([^\]\)\n]+)[\])]',re.I)
+_CAPTION_WORDS = re.compile(r'\b(?:music|song|singing|theme|applause|cheering|laughing|sighing|coughing|ringing|opening|closing|skipping|morphing|whispering|shouting|speaking|inaudible|indistinct|credits|subtitles|door opens|door closes|on screen|title card|sign reads)\b',re.I)
+_NON_SPEECH_LABEL = re.compile(r'^\s*(?:on[- ]screen text|title card|sign reads|subtitles by|translated by|end credits|ترجمة|ترجمة وتوقيت|النص على الشاشة)\s*[:：]',re.I)
+_SPEAKER_LABEL = re.compile(r'^(?:\[([A-Z][A-Z .\-]{1,35})\]|([A-Z][A-Z .\-]{1,35}):)\s*')
 _ARABIC = re.compile(r'[\u0621-\u064a\u066e-\u06d3]')
 _CONTROL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
 _OUTPUT_MARKER = re.compile(r'^\s*(?:translation|note|explanation|الترجمة|ملاحظة|شرح)\s*:',re.I)
@@ -43,6 +47,24 @@ def clean_dialogue(text: str) -> str:
     return '\n'.join(line.strip() for line in _SDH.sub('',strip_style(text)).splitlines() if line.strip(' \t-–—')).strip()
 
 
+def spoken_dialogue(text: str) -> str:
+    """Remove explicit non-speech evidence without guessing from quoted speech."""
+    def caption(match):
+        value=match.group(1).strip()
+        if _CAPTION_WORDS.search(value) and re.search(r'[A-Za-z]',value):
+            return ''
+        if re.fullmatch(r'[A-Z][A-Z .’\-]* [A-Z][A-Z .’\-]*',value):
+            return ''
+        return match.group()
+    lines=[]
+    for line in _CAPTION.sub(caption,clean_dialogue(text)).splitlines():
+        if _NON_SPEECH_LABEL.match(line):continue
+        line=_SPEAKER_LABEL.sub('',line).strip()
+        if line and not any(mark in line for mark in '♪♫♬') and line.strip(' -–—'):
+            lines.append(line)
+    return '\n'.join(lines)
+
+
 @dataclass(frozen=True)
 class Cue:
     id: str
@@ -58,6 +80,14 @@ class Cue:
     @property
     def turns(self) -> int:
         return speaker_turns(self.dialogue)
+
+    @property
+    def speech(self) -> str:
+        return spoken_dialogue(self.text)
+
+    @property
+    def speech_turns(self) -> int:
+        return speaker_turns(self.speech)
 
 
 @dataclass(frozen=True)

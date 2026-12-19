@@ -247,6 +247,27 @@ class AutomationTests(TestCase):
         self.assertEqual(len(self.manager.list()),1)
         self.assertEqual(len(self.ai.requests),1)
 
+    def test_explicit_reprocess_keeps_verified_versions_and_single_file_coverage(self):
+        ar,en=self.ready('Show');self.sync()
+        originals=(ar.read_bytes(),en.read_bytes())
+        first=self.admit(self.request('first-version'))['accepted'][0]['job_id']
+        self.assertEqual(self.manager.claim(),first);self.manager.run(first)
+        self.assertEqual(self.manager.get(first)['state'],'completed')
+        self.observe('sonarr:file:20')
+        original_output=self.media/'Show.ar.NOIR.srt'
+        baseline=original_output.read_bytes()
+        self.assertEqual(self.catalog.overview()['enhanced'],1)
+        second=self.admit(self.request('second-version',reprocess=True))['accepted'][0]['job_id']
+        self.assertEqual(self.manager.claim(),second);self.manager.run(second)
+        self.assertEqual(self.manager.get(second)['state'],'completed')
+        self.observe('sonarr:file:20')
+        self.assertTrue((self.media/'Show.ar.NOIR.2.srt').is_file())
+        self.assertEqual(original_output.read_bytes(),baseline)
+        self.assertEqual((ar.read_bytes(),en.read_bytes()),originals)
+        self.assertEqual(self.state(),'already-enhanced')
+        self.assertEqual(self.catalog.overview()['enhanced'],1)
+        self.assertEqual(self.catalog.work('sonarr:1')['summary']['enhanced'],1)
+
     def test_backlog_mode_switch_restart_and_manual_scan(self):
         self.ready('Show')
         self.sync()
