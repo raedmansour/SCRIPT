@@ -24,13 +24,18 @@ def ident(value):
 
 
 def media_meta(row):
-    return {k:row[k] for k in ('title','year','monitored','tvdbId','tmdbId','imdbId','seriesType','seasonNumber','episodeNumber','absoluteEpisodeNumber','airDateUtc','quality','size','dateAdded','overview') if k in row and isinstance(row[k],(str,int,bool,type(None)))}
+    return {k:row[k] for k in ('title','year','network','studio','monitored','tvdbId','tmdbId','imdbId','seriesType','seasonNumber','episodeNumber','absoluteEpisodeNumber','airDateUtc','quality','size','dateAdded','overview') if k in row and isinstance(row[k],(str,int,bool,type(None)))}
+
+
+def monitored(connection,work_id,metadata):
+    row=connection.execute('SELECT value FROM settings WHERE name=?',('monitor:'+work_id,)).fetchone()
+    return decode(row[0]) if row else metadata.get('monitored') is not False
 
 
 def work_summary(work):
     stats=work.get('statistics')
     stats=stats if isinstance(stats,dict) else {}
-    return fingerprint({'metadata':media_meta(work),'path':work.get('path'),'has_file':work.get('hasFile'),
+    return fingerprint({'metadata':{k:v for k,v in media_meta(work).items() if k not in ('network','studio')},'path':work.get('path'),'has_file':work.get('hasFile'),
                         'movie_file_id':work.get('movieFileId'),'episode_files':stats.get('episodeFileCount'),
                         'episode_count':stats.get('totalEpisodeCount'),'size':stats.get('sizeOnDisk')})
 
@@ -381,7 +386,7 @@ class Catalog:
         return len(items)
 
     @staticmethod
-    def summaries(connection):
+    def summaries(connection,work_id=None):
         """Aggregate item readiness from the same persisted associations used by detail."""
         return connection.execute("""
             SELECT w.id,w.service,w.available,w.metadata,
@@ -402,8 +407,8 @@ class Catalog:
               LEFT JOIN media_links l ON l.item_id=i.id LEFT JOIN media_files f ON f.id=l.file_id AND f.available=1
               WHERE i.available=1 AND w2.available=1
               GROUP BY i.id
-            ) m ON m.work_id=w.id GROUP BY w.id
-        """).fetchall()
+            ) m ON m.work_id=w.id WHERE (? IS NULL OR w.id=?) GROUP BY w.id
+        """,(work_id,work_id)).fetchall()
 
     def overview(self):
         with self.db.transaction() as c:
@@ -415,7 +420,7 @@ class Catalog:
             rows=[]
             for r in self.summaries(c):
                 if r['service']!=kind:continue
-                meta=decode(r['metadata']); summary={k:r[k] or 0 for k in ('total','ready','enhanced','missing','unavailable','no_media','inaccessible')}
+                meta=decode(r['metadata']); meta['monitored']=monitored(c,r['id'],meta); summary={k:r[k] or 0 for k in ('total','ready','enhanced','missing','unavailable','no_media','inaccessible')}
                 if query.casefold() not in str(meta.get('title','')).casefold():continue
                 if status=='completed' and not (summary['total'] and summary['enhanced']==summary['total']):continue
                 if status=='incomplete' and summary['enhanced']==summary['total']:continue
@@ -453,16 +458,26 @@ class Catalog:
 
     def work(self,id):
         with self.db.transaction() as c:
-            row=c.execute('SELECT id,available,metadata FROM media_works WHERE id=?',(id,)).fetchone()
+            row=next(iter(self.summaries(c,id)),None)
             if not row:
                 fail('not_found')
-            return {'id':row['id'],'available':bool(row['available']),'metadata':decode(row['metadata'])}
+            meta=decode(row['metadata']); meta['monitored']=monitored(c,id,meta)
+            summary={k:row[k] or 0 for k in ('total','ready','enhanced','missing','unavailable','no_media','inaccessible')}
+            summary['media_files']=c.execute('SELECT count(*) FROM media_files WHERE work_id=? AND available=1',(id,)).fetchone()[0]
+            return {'id':row['id'],'available':bool(row['available']),'metadata':meta,'summary':summary}
+
+    def monitor(self,id,enabled):
+        with self.db.transaction(True) as c:
+            if not c.execute('SELECT 1 FROM media_works WHERE id=? AND available=1',(id,)).fetchone():
+                fail('not_found')
+            c.execute('INSERT INTO settings(name,value) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value',('monitor:'+id,encode(enabled)))
+        return {'monitored':enabled}
 
     def seasons(self,work):
         with self.db.transaction() as c:
             return [{'season':r[0],'items':r[1]} for r in c.execute('SELECT season,count(*) FROM media_items WHERE work_id=? AND available=1 AND season IS NOT NULL GROUP BY season ORDER BY season',(work,))]
 
-    def item_view(self,c,row):
+    def item_view(self,c,row,include_job=False):
         files=[{'id':r['id'],'path':r['path'],'state':r['state'],'metadata':decode(r['metadata']),'pair':decode(r['pair']),'subtitles':decode(r['subtitles']),'choices':{choice['language']:{'name':choice['name'],'digest':choice['digest']} for choice in c.execute('SELECT * FROM subtitle_choices WHERE file_id=?',(r['id'],))}} for r in c.execute('SELECT f.* FROM media_files f JOIN media_links l ON l.file_id=f.id WHERE l.item_id=? AND f.available=1 ORDER BY f.id',(row['id'],))]
         work=c.execute('SELECT available FROM media_works WHERE id=?',(row['work_id'],)).fetchone()
         available=bool(row['available'] and work[0])
@@ -472,17 +487,21 @@ class Catalog:
         if stale and state in ('ready','already-enhanced','enhanced-stale','output-unverified'):
             state='catalog-stale'
         bazarr=c.execute('SELECT metadata FROM bazarr_metadata WHERE id=?',(row['id'].replace(':item:',':'),)).fetchone()
+        for file in files:
+            if include_job and file['pair']:
+                job=c.execute('SELECT state FROM jobs WHERE pair_id=? ORDER BY created DESC,id DESC LIMIT 1',(file['pair']['id'],)).fetchone()
+                file['job_state']=job['state'] if job else None
         return {'id':row['id'],'work_id':row['work_id'],'season':row['season'],'metadata':decode(row['metadata']),'state':state,'files':files,'bazarr':decode(bazarr[0]) if bazarr else None}
 
     def items(self,work,season,offset,limit):
         with self.db.transaction() as c:
-            return [self.item_view(c,r) for r in c.execute('SELECT * FROM media_items WHERE work_id=? AND (? IS NULL OR season=?) ORDER BY id LIMIT ? OFFSET ?',(work,season,season,limit,offset))]
+            return [self.item_view(c,r,include_job=True) for r in c.execute("SELECT * FROM media_items WHERE work_id=? AND available=1 AND (? IS NULL OR season=?) ORDER BY season,json_extract(metadata,'$.episodeNumber'),id LIMIT ? OFFSET ?",(work,season,season,limit,offset))]
 
     def detail(self,id):
         with self.db.transaction() as c:
             row=c.execute('SELECT * FROM media_items WHERE id=?',(id,)).fetchone()
             if not row: fail('not_found')
-            return self.item_view(c,row)
+            return self.item_view(c,row,include_job=True)
 
     def preview(self,works,items,season,reprocess):
         with self.db.transaction() as c:

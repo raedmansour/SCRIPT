@@ -186,6 +186,22 @@ class AutomationTests(TestCase):
         self.observe('sonarr:file:20')
         self.assertEqual(self.state(),'english-missing')
 
+    def test_monitoring_respects_authorization_without_admitting_backlog(self):
+        self.sync()
+        self.automatic()
+        self.catalog.monitor('sonarr:1',False)
+        self.ready('Show')
+        self.observe('sonarr:file:20')
+        self.assertEqual(self.state(),'ready')
+        self.assertEqual(self.manager.list(),[])
+        self.catalog.monitor('sonarr:1',True)
+        self.observe('sonarr:file:20')
+        self.assertEqual(self.manager.list(),[])
+        self.ready('Second')
+        self.observe('sonarr:file:21')
+        self.assertEqual(len(self.manager.list()),1)
+        self.assertEqual(self.ai.requests,[])
+
     def test_automatic_arrival_and_generated_output_loop(self):
         self.sync()
         self.automatic()

@@ -37,6 +37,10 @@ class Preview(StrictModel):
     reprocess: bool=False
 
 
+class Monitoring(StrictModel):
+    monitored: bool
+
+
 def attach(router,catalog,automation=None):
     @router.get('/integrations')
     def configurations():
@@ -95,6 +99,10 @@ def attach(router,catalog,automation=None):
     @router.get('/library/works/{id}')
     def work(id:str):
         return catalog.work(id)
+
+    @router.put('/library/works/{id}/monitor')
+    def monitor(id:str,body:Monitoring):
+        return catalog.monitor(id,body.monitored)
 
     @router.get('/library/works/{id}/seasons')
     def seasons(id:str):

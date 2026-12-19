@@ -14,6 +14,7 @@ export const backend={
  works:(kind:'series'|'movies',offset=0,q='',sort='library',status='all')=>get<Work[]>(`/library/${kind}?offset=${offset}&limit=50&q=${segment(q)}&sort=${sort}&status=${status}`),
  refreshWork:(id:string)=>api(`/library/works/${segment(id)}/refresh`,'POST'),
  work:(id:string)=>get<Work>('/library/works/'+segment(id)),
+ monitor:(id:string,monitored:boolean)=>api('/library/works/'+segment(id)+'/monitor','PUT',{monitored}),
  overview:()=>get<{series:number;movies:number;total:number;ready:number;enhanced:number;missing:number;unavailable:number;no_media:number;inaccessible:number}>('/library/overview'),
  items:(work:string,offset=0,season?:number,signal?:AbortSignal)=>get<Item[]>(`/library/works/${segment(work)}/items?offset=${offset}&limit=50${season!==undefined?'&season='+season:''}`,signal),
  seasons:(work:string)=>get<{season:number;items:number}[]>(`/library/works/${segment(work)}/seasons`),

@@ -12,6 +12,7 @@ from .files import checked_path,verify_pair,media_signature
 from .media_client import map_path
 from .automation_policy import execution_options,current_price,policy_valid
 from .ledger import pricing
+from .catalog import monitored
 
 
 READY_STATES=('ready','already-enhanced','enhanced-stale','output-unverified')
@@ -151,6 +152,9 @@ class CatalogAdmission:
     def automatic(self,connection,file_id,epoch):
         row=file_row(connection,file_id)
         if row['state']!='ready' or not policy_valid(connection):
+            return None
+        work=connection.execute('SELECT metadata FROM media_works WHERE id=?',(row['work_id'],)).fetchone()
+        if not monitored(connection,row['work_id'],decode(work['metadata'])):
             return None
         paired=decode(row['pair'])
         key='automatic:'+fingerprint({'file':file_id,'pair':paired['id'],'epoch':epoch})
