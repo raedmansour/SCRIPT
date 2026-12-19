@@ -1,7 +1,7 @@
 services:
   script:
     build: .
-    image: script:0.3.4
+    image: script:1.0.0
     init: true
     restart: unless-stopped
     stop_grace_period: 5m

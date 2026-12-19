@@ -19,6 +19,7 @@ from zipfile import ZipFile,ZIP_DEFLATED
 from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
+from . import __version__
 from .db import Database,MIGRATIONS,setting,save_setting,now,decode,encode
 from .service import Service,fail,transition,provider_config
 from .ledger import DurableLedger,CACHE_LIMIT,budget,pricing
@@ -61,7 +62,7 @@ def archive(db,key):
             while chunk:=stream.read(1024*1024):
                 digest.update(chunk)
         vault=key.encode('ascii')
-        manifest={'format':1,'application':'0.3.4','created':now(),'schema':version,
+        manifest={'format':1,'application':__version__,'created':now(),'schema':version,
                   'checksums':{'script.sqlite3':digest.hexdigest(),'vault.key':sha256(vault).hexdigest()}}
         result=BytesIO()
         with ZipFile(result,'w',ZIP_DEFLATED) as z:

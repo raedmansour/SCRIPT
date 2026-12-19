@@ -20,6 +20,7 @@ from starlette.concurrency import run_in_threadpool
 from script_engine.errors import EngineError, Cancellation
 from script_engine.accounting import Money
 from .contracts import Login, Preferences, Mode, Budget, Provider, ProviderDraft, ProviderView, EngineSettings, Credential, Active, Price, BillingEvidence, Admission, Action, JobView, UsageView, ErrorEnvelope
+from . import __version__
 from .db import encode, decode, now, setting
 from .security import Config
 from .service import Service, fail
@@ -111,7 +112,7 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
             automation.close()
             manager.close()
 
-    app = FastAPI(title='SCRIPT Backend',version='1.0.0',lifespan=lifespan,
+    app = FastAPI(title='SCRIPT Backend',version=__version__,lifespan=lifespan,
                   responses={code:{'model':ErrorEnvelope} for code in (400,401,403,404,409,413,422,500,503)})
     app.add_middleware(BodyLimit)
     condition=asyncio.Condition()

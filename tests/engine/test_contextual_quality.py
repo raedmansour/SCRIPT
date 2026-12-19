@@ -94,6 +94,31 @@ class ContextualQualityTests(unittest.TestCase):
             expected=original if decision=='keep' else correction
             self.assertEqual(' '.join(final[i].text.split()),' '.join(expected.split()))
 
+    def test_final_policy_contextual_insult_literal_anatomy_and_preservation(self):
+        from script_engine.pipeline import PROMPT_VERSION
+        examples=[
+            ('A hard-on, that guy.','ذلك الرجل المقيت','translate','ذلك الحقير.'),
+            ('He has an erection.','إنه يعاني مشكلة','translate','إن قضيبه منتصب.'),
+            ('You motherfucker!','يا وغد!','translate','يا ابن العاهرة!'),
+            ('She is a snake in the grass.','إنها مخادعة وماكرة.','keep',''),
+            ('The doctor examined his penis.','فحص الطبيب قضيبه.','keep',''),
+            ('That bastard betrayed us.','لقد خاننا ذلك الوغد.','keep','')
+        ]
+        a,e,opts,plan,work=self.pair([(i,i*7000,i*7000+5000,ar,en) for i,(en,ar,_,_) in enumerate(examples,1)])
+        decisions={str(i):(decision,text) for i,(_,_,decision,text) in enumerate(examples,1)}
+        texts=dict(plan.preserved)
+        self.assertEqual(PROMPT_VERSION,'script-cinematic-arabic-6')
+        for batch in work:
+            system=translation_dispatch_request(batch.request).system
+            for phrase in ('adapt crude anatomical curses into strong, idiomatic Arabic insults','Translate genuine sexual or anatomical meaning accurately','Several natural Arabic phrasings may be equally valid','Keep an already faithful Arabic cue exactly'):
+                self.assertIn(phrase,system)
+            self.assertNotIn('review_candidate',json.loads(batch.request.user)['target_cues'][0])
+            texts.update(validate_response(response(batch,decisions),batch,opts).texts)
+        final,_=reconstruct(plan,texts,opts)
+        self.assertEqual([(c.id,c.timestamp) for c in final],[(c.id,c.timestamp) for c in a.cues])
+        for cue,(_,original,decision,correction) in zip(final,examples):
+            self.assertEqual(cue.text,original if decision=='keep' else correction)
+
     def test_selective_review_accept_revert_correct_uncertain_with_exact_original(self):
         rows=[(1,1000,5000,'\u202bأنا من فحصتك.','I examined you.'),
               (2,5100,9100,'ذلك الوغد تركها.','That bastard left her.'),

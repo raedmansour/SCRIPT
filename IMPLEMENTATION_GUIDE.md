@@ -289,3 +289,36 @@ Valid enhanced subtitles are checked against compatible local playback timing wh
 Production upgrade uses the existing named volumes and port. The Stage 07.02 pre-deployment encrypted archive is preserved in the backup volume. Keep the Stage 06.03 image for rollback. Schema 13 is newer than Stage 06.03, so a rollback to that image requires restoring the verified pre-deployment database into a stopped, separate volume before switching the container. Preserve post-deployment data and accounting evidence. Do not simply start an older image against a newer schema.
 
 Stage 07.02 verification uses mock transports and local files only. No provider request is authorized. The owner's previously approved Manual mode, DeepSeek Flash, USD 2 monthly limit and existing subtitles remain preserved.
+
+## Stage 08 — SCRIPT v1.0.0 final release
+
+### Owner disposition and translation policy
+
+Accepted baseline 8ed0bf1. Stage 07.01 is complete and Stage 07.02 is complete and accepted. Stage 07.03 technical acceptance is PASS. Its original strict linguistic acceptance result remains NOT PASSED. The owner reviewed the comparative evidence and accepts the practical current quality and model-dependent limitations for v1.0.0. Stage 07.04 is cancelled and Stage 08 is authorized. The original local Stage 07.03 report, reports/07.03-REAL-PROVIDER-TRANSLATION-QUALITY-ACCEPTANCE.md, remains unchanged.
+
+Prompt namespace script-cinematic-arabic-6 retains the provider-agnostic single-stage translation architecture, contextual bilingual evidence, cue identity, alignment, formatting, conservative preservation and spending protections. Prefer natural professional cinematic Modern Standard Arabic, with faithful speaker intent, emotional register, humor, sarcasm, idioms and cultural meaning. Adapt crude anatomical curses used as insults into strong idiomatic Arabic invective, while accurately translating actual sexual or anatomical subject matter. Multiple natural renderings can be valid. Preserve already accurate Arabic wording. The policy uses contextual judgment without a fixed substitution table. The final prompt refinement was verified offline only.
+
+The changed prompt has a distinct cache namespace. Existing validated cached batches and historical job and receipt records remain available. An unfinished paid job under an incompatible previous prompt is held under the existing compatibility policy. Valid historical published subtitles are never overwritten or automatically regenerated because of a prompt update.
+
+Known linguistic limitations include wrong idiomatic sense, shifts in register or insult target, and unnecessary rewrites in some provider results. SRT structure and successful publication establish technical validity rather than semantic accuracy. The owner's release decision accepts these practical model limitations. Stage 07.03 used 11 isolated requests, with a calculated cost of USD 0.00403026 based on provider-reported tokens and published rates. Independent invoice reconciliation remains unverified. The isolated test cost is deliberately excluded from the unchanged production usage ledger. At the time of that test the combined production and isolated calculated guard was USD 0.0830287230 against a USD 2 ceiling. Include the isolated cost when reviewing the same billing month's total before enabling further paid processing. Stage 08 authorized zero additional provider expenditure.
+
+### Installation, persistence and recovery
+
+Release metadata is v1.0.0 across the frontend package, Docker image script:1.0.0, backend API information and newly created encrypted backup manifests. The API route prefix /api/v1 and SQLite schema 13 remain compatible with the accepted Stage 07.02 installation.
+
+Use the Docker Compose configuration and .env.example. On Docker Desktop the verified existing network is server_jelly-net, the host media mount is E:/data/media mounted at /data/media, and the local gateway is 172.18.0.1. For another host, configure SCRIPT_MEDIA_PATH, SCRIPT_MEDIA_NETWORK and SCRIPT_LOCAL_PROXY_PEERS to its actual trusted media root, network and gateway. The existing network must be present before Compose startup. Configure service URLs and media path mappings in Integrations; Sonarr and Radarr provide the media catalog and Bazarr handles subtitle downloads. SCRIPT uses read-only integration requests. Owner authentication, vault encryption, local trusted media roots and manual selection, including enhanced uploads, are retained.
+
+From the repository, create and adjust .env for a new installation, then use:
+
+    docker compose -p script up -d --build
+    docker compose -p script ps
+
+Open http://127.0.0.1:5151/. The persistent volumes are script_script-data at /app-data and script_script-backups at /backups. The first contains SQLite, configuration, history, usage, encrypted caches and the managed vault key. The second contains encrypted backup archives. An optional external SCRIPT_BACKUP_PATH must be writable by UID 1000. Keep the key secure and preserve both volumes across container deletion, updates and recreation. Avoid deleting volumes or using down -v. The media drive is separate and must have its own backup.
+
+Automatic backup defaults are enabled every seven days with four successful archives retained. Local archives require the original vault key. Password-encrypted portable backups carry the credential recovery material. Use Settings > Backup & Restore to export a portable file and keep the password separately. To restore on a fresh installation, create a temporary local owner, sign in, select the portable archive and confirm; after validation and replacement use the restored owner's credentials. Active paid processing prevents restoration. A pre-restore snapshot is retained. Existing spending evidence is merged and metered work is held when the active month cannot be accounted for. Restored paid jobs do not automatically run. For a fresh database without backup, configure integrations and media roots to rediscover valid existing NOIR subtitles. Historical jobs, credentials and costs cannot be recovered from media files alone.
+
+The verified production installation keeps DeepSeek Flash, Manual processing, one concurrent job, the existing USD 2 monthly limit and inference capability disabled during release. When the owner explicitly intends paid processing, the deployment capability is set with SCRIPT_ALLOW_INFERENCE=1 and the service is recreated using the same volumes.
+
+For rollback to the accepted Stage 07.02 image, stop only SCRIPT, retain the existing volumes and use the verified prior image script:0.3.4 with the same environment and mounts. Both versions use schema 13; the v1.0.0 release makes no database schema change. Retain the separately verified pre-deployment archive. Restore a backup only if necessary, accounting for any later usage and preserving the current data before replacement. The original Windows installation is also available as documented in Stage 06.03.
+
+Stage 08 release verification uses local and mocked evidence only, with zero additional paid inference. Release is local; no Git push, external publishing or credential distribution is authorized.

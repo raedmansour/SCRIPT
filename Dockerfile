@@ -8,6 +8,7 @@ COPY src ./src
 RUN npm run build
 
 FROM python:3.13-slim-bookworm AS runtime
+LABEL org.opencontainers.image.version="1.0.0"
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 SCRIPT_DATA_DIR=/app-data SCRIPT_BACKUP_DIR=/backups SCRIPT_FRONTEND_DIR=/app/dist SCRIPT_MANAGED_VAULT=1 SCRIPT_ALLOW_LOCAL_SETUP=1
 WORKDIR /app
 COPY requirements-backend.txt ./
