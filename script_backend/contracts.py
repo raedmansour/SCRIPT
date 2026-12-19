@@ -104,6 +104,20 @@ class Price(StrictModel):
     cache_write_per_million: Decimal | None = Field(default=None,ge=0,max_digits=18,decimal_places=8)
 
 
+class EngineSettings(StrictModel):
+    budget: Budget
+    review: bool
+    timing: TimingStrategy
+    max_requests: int=Field(ge=1,le=5000)
+    batch_size: int=Field(ge=1,le=50)
+    context_cues: int=Field(ge=0,le=10)
+    provider_id: str|None=Field(default=None,max_length=80)
+    provider: ProviderDraft|None=None
+    activate: bool=False
+    clear_active: bool=False
+    price: Price|None=None
+
+
 class BillingEvidence(StrictModel):
     currency: str = Field(pattern=r'^[A-Z]{3}$')
     amount: Decimal = Field(ge=0,max_digits=18,decimal_places=8)

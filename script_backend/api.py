@@ -13,7 +13,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.exceptions import HTTPException
 from script_engine.errors import EngineError, Cancellation
 from script_engine.accounting import Money
-from .contracts import Login, Preferences, Mode, Budget, Provider, ProviderDraft, ProviderView, Credential, Active, Price, BillingEvidence, Admission, Action, JobView, UsageView, ErrorEnvelope
+from .contracts import Login, Preferences, Mode, Budget, Provider, ProviderDraft, ProviderView, EngineSettings, Credential, Active, Price, BillingEvidence, Admission, Action, JobView, UsageView, ErrorEnvelope
 from .db import encode, decode, now
 from .security import Config
 from .service import Service, fail
@@ -252,6 +252,33 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
     @protected.put('/settings')
     def preferences(body: Preferences):
         service.preferences(body.model_dump(mode='json'))
+        manager.wake.set()
+        return service.settings()
+
+    @protected.put('/settings/engine')
+    def engine_settings(body:EngineSettings):
+        from .db import setting,save_setting
+        with service.db.transaction(True) as connection:
+            prefs=setting(connection,'preferences')
+            service.preferences({**prefs,**body.model_dump(mode='json',include={'review','timing','max_requests','batch_size','context_cues'})},connection=connection)
+            service.set_budget(body.budget.model_dump(mode='json'),connection=connection)
+            if body.provider is not None:
+                if not body.provider_id:
+                    fail('configuration')
+                draft=body.provider
+                service.save_provider_draft(body.provider_id,draft.model_dump(mode='json',exclude={'secret','verification'}),draft.secret.get_secret_value() if draft.secret is not None else None,draft.verification,connection=connection)
+            if body.price is not None or body.activate:
+                if not body.provider_id:
+                    fail('configuration')
+                selected=service.get_provider(connection,body.provider_id)
+                if not selected.model:
+                    fail('configuration')
+                if body.price is not None:
+                    service.set_price(body.provider_id,selected.model,body.price.model_dump(mode='json'),connection=connection)
+                if body.activate:
+                    service.select(body.provider_id,selected.model,require_verified_selection=True,connection=connection)
+            if body.clear_active:
+                save_setting(connection,'active',None)
         manager.wake.set()
         return service.settings()
 

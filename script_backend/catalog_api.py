@@ -2,6 +2,7 @@
 from typing import Literal
 from contextlib import nullcontext
 from fastapi import Query
+from fastapi.responses import Response
 from script_engine.errors import EngineError
 from pydantic import Field, SecretStr
 from .contracts import StrictModel
@@ -26,7 +27,7 @@ class Integration(StrictModel):
 class ConnectionDraft(StrictModel):
     url: str=Field(max_length=500)
     secret: SecretStr|None=None
-    authorized: bool=False
+    authorized: bool|None=None  # Deprecated Stage 05.02 field; explicit authenticated test authorizes the draft.
 
 
 class Preview(StrictModel):
@@ -45,18 +46,22 @@ def attach(router,catalog,automation=None):
     def configure(kind:Kind,body:Integration):
         with automation.lock if automation is not None else nullcontext():
             result,initial=catalog.save_draft(kind,body.url,body.enabled,[m.model_dump() for m in body.mappings],body.secret.get_secret_value() if body.secret is not None else None,body.remove_credential,body.verification)
+            sync_result=None
             if initial:
                 try:
-                    catalog.sync(kind)
+                    sync_result=catalog.sync(kind)
                 except EngineError:
                     pass  # Configuration is saved; synchronization status records failure.
             if automation is not None:
                 automation.discovery.refresh_index()
-            return next(row for row in catalog.configuration() if row['kind']==kind)
+            response=next(row for row in catalog.configuration() if row['kind']==kind)
+            if sync_result is not None:
+                response['sync_result']=sync_result
+            return response
 
     @router.post('/integrations/{kind}/connection-test')
     def test(kind:Kind,body:ConnectionDraft):
-        return catalog.test_draft(kind,body.url,body.secret.get_secret_value() if body.secret is not None else None,body.authorized)
+        return catalog.test_draft(kind,body.url,body.secret.get_secret_value() if body.secret is not None else None)
 
     @router.post('/integrations/{kind}/sync')
     def sync(kind:Kind):
@@ -73,6 +78,19 @@ def attach(router,catalog,automation=None):
     @router.get('/library/overview')
     def overview():
         return catalog.overview()
+
+    @router.post('/library/works/{id}/refresh')
+    def refresh_work(id:str):
+        catalog.work(id)
+        kind,external=id.split(':')
+        if kind not in ('sonarr','radarr') or not external.isdecimal():
+            from .service import fail
+            fail('not_found')
+        return automation.integration_sync(kind,int(external)) if automation else catalog.sync(kind,target=int(external))
+
+    @router.get('/library/works/{id}/poster')
+    def poster(id:str):
+        return Response(catalog.poster(id),media_type='image/jpeg',headers={'X-Content-Type-Options':'nosniff'})
 
     @router.get('/library/works/{id}')
     def work(id:str):

@@ -1,7 +1,14 @@
-import {HashRouter,Routes,Route} from 'react-router-dom';
+import {createHashRouter,RouterProvider} from 'react-router-dom';
 import {SessionGate} from './Session';
 import {LiveLayout} from './Layout';
 import {Dashboard,Library,Details} from './Library';
 import {Engine,Integrations,SettingsPage} from './Configuration';
 import {Queue,HistoryPage,Logs} from './Activity';
-export default function LiveApp(){return <SessionGate><HashRouter><Routes><Route element={<LiveLayout/>}><Route index element={<Dashboard/>}/><Route path="series" element={<Library kind="series"/>}/><Route path="movies" element={<Library kind="movies"/>}/><Route path="series/:id" element={<Details kind="series"/>}/><Route path="movies/:id" element={<Details kind="movies"/>}/><Route path="engine" element={<Engine/>}/><Route path="integrations" element={<Integrations/>}/><Route path="settings" element={<SettingsPage/>}/><Route path="queue" element={<Queue/>}/><Route path="history" element={<HistoryPage/>}/><Route path="logs" element={<Logs/>}/><Route path="*" element={<Dashboard/>}/></Route></Routes></HashRouter></SessionGate>}
+import {ToastProvider} from './common';
+const router=createHashRouter([{element:<LiveLayout/>,children:[
+ {index:true,element:<Dashboard/>},{path:'series',element:<Library kind="series"/>},{path:'movies',element:<Library kind="movies"/>},
+ {path:'series/:id',element:<Details kind="series"/>},{path:'movies/:id',element:<Details kind="movies"/>},
+ {path:'engine',element:<Engine/>},{path:'integrations',element:<Integrations/>},{path:'settings',element:<SettingsPage/>},
+ {path:'queue',element:<Queue/>},{path:'history',element:<HistoryPage/>},{path:'logs',element:<Logs/>},{path:'*',element:<Dashboard/>}
+]}]);
+export default function LiveApp(){return <SessionGate><ToastProvider><RouterProvider router={router}/></ToastProvider></SessionGate>}

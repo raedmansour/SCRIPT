@@ -1,5 +1,6 @@
 """Configuration, provider, trusted scope and authorization services."""
 from dataclasses import asdict, replace
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -86,11 +87,11 @@ class Service:
         with self.db.transaction() as connection:
             return {name: setting(connection, name) for name in ('preferences','budget','active','automatic')}
 
-    def preferences(self, data):
+    def preferences(self, data, *, connection=None):
         EngineOptions(timing=TimingStrategy(data['timing']), suffix=data['suffix'], review=data['review'], max_requests=data['max_requests'],batch_size=data['batch_size'],context_cues=data['context_cues'])
         if not 1 <= data['concurrency'] <= 4:
             fail()
-        with self.db.transaction(True) as connection:
+        with (self.db.transaction(True) if connection is None else nullcontext(connection)) as connection:
             old = setting(connection, 'preferences')
             save_setting(connection, 'preferences', {**data, 'mode': old['mode']})
             connection.execute('INSERT OR IGNORE INTO output_suffixes VALUES (?)',(data['suffix'].lower(),))
@@ -141,9 +142,9 @@ class Service:
         return {'enabled_at':now(),'provider_id':provider.id,'model':active['model'],'allow_paid':allow_paid,
                 'acknowledge_unlimited':acknowledge_unlimited,'budget':limits,'pricing':price,'options':execution_options(setting(connection,'preferences')),'snapshot':fingerprint(asdict(provider))}
 
-    def set_budget(self, data):
+    def set_budget(self, data, *, connection=None):
         validated = budget(data)
-        with self.db.transaction(True) as connection:
+        with (self.db.transaction(True) if connection is None else nullcontext(connection)) as connection:
             save_setting(connection, 'budget', asdict(validated))
 
     def get_provider(self, connection, id, *, enabled=False):
@@ -223,9 +224,9 @@ class Service:
         proof=self.provider_proof(config,secret,revision,expiry,payload)
         return {**evidence,'discovered_models':models,'verification':f'{expiry}.{payload}.{proof}' if evidence['selected_model_listed'] is not False else None}
 
-    def save_provider_draft(self,id,values,secret,verification):
+    def save_provider_draft(self,id,values,secret,verification,*,connection=None):
         enabled=values['enabled']
-        with self.db.transaction(True) as connection:
+        with (self.db.transaction(True) if connection is None else nullcontext(connection)) as connection:
             config,old,revision=self.provider_draft(connection,id,values,secret)
             evidence=None
             if verification or config!=old or secret is not None or enabled and not connection.execute('SELECT 1 FROM providers WHERE id=? AND enabled=1',(id,)).fetchone():
@@ -279,8 +280,8 @@ class Service:
             connection.execute('UPDATE providers SET config=? WHERE id=?',(encode(asdict(config)),id))
             return {'credential_present':ref is not None}
 
-    def select(self, id, model, *, require_verified_selection=False):
-        with self.db.transaction(True) as connection:
+    def select(self, id, model, *, require_verified_selection=False, connection=None):
+        with (self.db.transaction(True) if connection is None else nullcontext(connection)) as connection:
             saved=self.get_provider(connection,id,enabled=True)
             if require_verified_selection and saved.model!=model:
                 fail('integration_verification_required')
@@ -297,11 +298,11 @@ class Service:
             config = self.get_provider(connection,id,enabled=True)
         return ProviderRegistry([config],self.vault,self.transport_factory(config)).adapter(Selection(id))
 
-    def set_price(self, id, model, data):
+    def set_price(self, id, model, data, *, connection=None):
         item = pricing({'provider_id':id,'model':model,**data})
         if item.effective_date > datetime.now(timezone.utc).date():
             fail()
-        with self.db.transaction(True) as connection:
+        with (self.db.transaction(True) if connection is None else nullcontext(connection)) as connection:
             self.get_provider(connection,id)
             connection.execute('INSERT INTO pricing VALUES (?,?,?) ON CONFLICT(provider_id,model) DO UPDATE SET value=excluded.value',
                                (id,model,encode(asdict(item))))

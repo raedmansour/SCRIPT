@@ -907,3 +907,24 @@ button.history-row:hover {
   .dashboard .job-row .grow { min-width: 90px; overflow-wrap: anywhere; }
 }
 .auth-page .brand-copy { display: block; }
+/* Compact live configuration pages retain the V3.4 shared cards, inputs and service marks. */
+.compact-config{gap:14px}
+.live-integrations{grid-template-columns:repeat(3,minmax(0,1fr));align-items:start}
+.live-integrations .panel{margin-bottom:0}
+.integration-status{display:flex;justify-content:space-between;align-items:center;gap:10px;min-width:0;font-size:13px;color:var(--text-secondary)}
+.integration-status>*{min-width:0;overflow-wrap:anywhere}.integration-status strong{color:var(--text)}
+.integration-status small{display:block;color:var(--muted)}
+.config-summary{display:flex;align-items:center;gap:10px;cursor:pointer;font-size:16px;font-weight:600;color:var(--text);padding:14px 20px;list-style:none}
+.config-summary::-webkit-details-marker{display:none}.config-summary::after{content:'›';margin-inline-start:auto;transition:transform .16s;line-height:1}details[open]>.config-summary::after{transform:rotate(90deg)}
+.config-summary svg{color:var(--text-secondary);stroke-width:1.8;flex:none}
+.compact-config details{border-top:1px solid var(--border);padding-top:6px}.compact-config details .config-summary{padding:10px 0}
+.advanced-content{display:grid;gap:12px}.mapping-row{display:grid;gap:8px;min-width:0}
+.connection-result{min-height:25px;display:grid;gap:5px;font-size:13px;color:var(--muted)}
+.provider-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:end}
+.saved-providers{border:1px solid var(--border);border-radius:8px;padding:12px;display:grid;gap:8px}
+.saved-providers>div{padding:5px 0;border-bottom:1px solid var(--border)}
+.root-list{font-size:13px;color:var(--text-secondary);padding-inline-start:18px;overflow-wrap:anywhere}
+.policy-list .field-row{padding-block:9px}.policy-list .field-row:first-child{padding-top:0}
+.compact-usage strong{font-size:clamp(15px,1.8vw,22px)}
+@media(max-width:1150px){.live-integrations{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:720px){.live-integrations,.provider-fields{grid-template-columns:1fr}.config-summary{padding-inline:16px}}

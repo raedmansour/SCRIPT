@@ -20,8 +20,8 @@ class FixtureTransport:
         self.calls.append(request.method)
         path=urlsplit(request.url).path
         values={
-            '/api/v3/system/status':{'version':'4.0'},
-            '/api/system/status':{'version':'1.5'},
+            '/api/v3/system/status':{'version':'4.0','appName':'Radarr' if 'radarr' in urlsplit(request.url).hostname else 'Sonarr'},
+            '/api/system/status':{'data':{'bazarr_version':'1.5'}},
             '/api/v3/series':[] if self.removed else [{'id':1,'title':'Synthetic','tvdbId':100}],
             '/api/v3/episode':[{'id':10,'seasonNumber':0,'episodeNumber':1,'episodeFileId':20},{'id':11,'seasonNumber':1,'episodeNumber':2,'episodeFileId':20,'absoluteEpisodeNumber':3}],
             '/api/v3/episodefile':[{'id':20,'path':'/tv/Show.mkv'}],
@@ -52,15 +52,15 @@ class IntegrationTests(TestCase):
                 token=client.post(base+'/auth/session',json={'owner_token':config.owner_token}).json()['token']
                 headers={'Authorization':'Bearer '+token}
                 for kind in ('sonarr','radarr','bazarr'):
-                    draft={'url':url,'secret':'synthetic-secret'}
+                    draft={'url':f'http://{kind}:8989','secret':'synthetic-secret'}
                     self.assertEqual(client.put(base+'/integrations/'+kind,headers=headers,json=draft).status_code,400)
-                    verification=client.post(base+'/integrations/'+kind+'/connection-test',headers=headers,json={**draft,'authorized':True}).json()['verification']
+                    verification=client.post(base+'/integrations/'+kind+'/connection-test',headers=headers,json=draft).json()['verification']
                     response=client.put(base+'/integrations/'+kind,headers=headers,json={**draft,'verification':verification,'mappings':[{'source':'/tv','destination':str(media)}]})
                     self.assertEqual(response.status_code,200,response.text)
                     self.assertEqual(response.json()['status'],'synchronized')
                     self.assertEqual(client.put(base+'/integrations/'+kind,headers=headers,json={**draft,'url':'http://192.168.100.200:8989','verification':verification}).status_code,400)
                     self.assertNotIn('synthetic-secret',response.text)
-                    self.assertEqual(client.post(base+'/integrations/'+kind+'/connection-test',headers=headers,json={'url':url,'authorized':True}).status_code,200)
+                    self.assertEqual(client.post(base+'/integrations/'+kind+'/connection-test',headers=headers,json={'url':draft['url']}).status_code,200)
                     response=client.post(base+'/integrations/'+kind+'/sync',headers=headers)
                     self.assertEqual(response.status_code,200,response.text)
                 seasons=client.get(base+'/library/works/sonarr:1/seasons',headers=headers).json()
@@ -154,19 +154,60 @@ class IntegrationTests(TestCase):
                 headers={'Authorization':'Bearer '+token}
                 route='/api/v1/integrations/sonarr'
                 draft={'url':'http://192.168.100.200:8989','secret':'owner-key'}
-                self.assertEqual(client.post(route+'/connection-test',headers=headers,json=draft).status_code,400)
-                proof=client.post(route+'/connection-test',headers=headers,json={**draft,'authorized':True}).json()['verification']
+                self.assertEqual(client.post(route+'/connection-test',json=draft).status_code,401)
+                proof=client.post(route+'/connection-test',headers=headers,json=draft).json()['verification']
                 self.assertEqual(client.get('/api/v1/integrations',headers=headers).json(),[])
                 self.assertEqual(client.put(route,headers=headers,json={**draft,'secret':'wrong','verification':proof}).status_code,400)
                 self.assertEqual(client.put('/api/v1/integrations/radarr',headers=headers,json={**draft,'verification':proof}).status_code,400)
-                saved=client.put(route,headers=headers,json={**draft,'verification':proof})
+                saved=client.put(route,headers=headers,json={**draft,'verification':proof,'enabled':False})
                 self.assertEqual(saved.status_code,200)
                 self.assertNotIn('owner-key',saved.text)
-                self.assertEqual(client.post(route+'/connection-test',headers=headers,json={**draft,'secret':'wrong','authorized':True}).status_code,400)
+                self.assertIs(saved.json()['enabled'],True)
+                self.assertEqual(saved.json()['catalog_count'],1)
+                self.assertEqual(saved.json()['sync_result']['requests'],4)
+                self.assertEqual(client.get('/api/v1/library/overview',headers=headers).json()['missing'],0)
+                self.assertEqual(client.get('/api/v1/library/overview',headers=headers).json()['unavailable'],2)
+                self.assertEqual(client.post(route+'/connection-test',headers=headers,json={**draft,'secret':'wrong'}).status_code,400)
                 self.assertEqual(client.get('/api/v1/integrations',headers=headers).json()[0]['status'],'synchronized')
-                self.assertEqual(client.post(route+'/connection-test',headers=headers,json={'url':draft['url'],'authorized':True}).status_code,200)
+                self.assertEqual(client.post(route+'/connection-test',headers=headers,json={'url':draft['url']}).status_code,200)
+                disabled=client.put(route,headers=headers,json={'url':draft['url'],'enabled':False}).json()
+                self.assertIs(disabled['enabled'],False)
+                self.assertTrue(disabled['credential_present'])
+                self.assertEqual(disabled['catalog_count'],1)
+                proof=client.post(route+'/connection-test',headers=headers,json={'url':draft['url']}).json()['verification']
+                self.assertIs(client.put(route,headers=headers,json={'url':draft['url'],'enabled':False,'verification':proof}).json()['enabled'],False)
+                self.assertEqual(client.put(route,headers=headers,json={'url':draft['url'],'enabled':True}).status_code,400)
+                proof=client.post(route+'/connection-test',headers=headers,json={'url':draft['url']}).json()['verification']
+                self.assertEqual(client.put(route,headers=headers,json={'url':draft['url'],'enabled':True,'verification':proof}).json()['status'],'synchronized')
+                self.assertEqual(client.post('/api/v1/automation/refresh',headers=headers).json()['status'],'idle')
+                self.assertEqual(client.get('/api/v1/jobs',headers=headers).json(),[])
                 self.assertEqual(client.put(route,headers=headers,json={'url':draft['url'],'enabled':False,'remove_credential':True}).status_code,200)
                 self.assertFalse(client.get('/api/v1/integrations',headers=headers).json()[0]['credential_present'])
+
+    def test_catalog_scoped_posters(self):
+        class Posters(FixtureTransport):
+            poster_requests=0
+            def send(self,request,cancellation):
+                path=urlsplit(request.url).path
+                if path=='/api/v3/series':
+                    return HttpResponse(200,{},json.dumps([{'id':1,'title':'Synthetic','images':[{'coverType':'poster','url':'https://invalid.example/ignored.jpg'}]}]).encode())
+                if path=='/api/v3/mediacover/1/poster-250.jpg':
+                    self.poster_requests+=1
+                    return HttpResponse(200,{'content-type':'image/jpeg'},b'\xff\xd8fixture\xff\xd9')
+                return super().send(request,cancellation)
+        with TemporaryDirectory() as tmp:
+            transport=Posters(); config=Config(Path(tmp)/'data',Fernet.generate_key().decode(),'owner-'+'x'*40)
+            with TestClient(create_app(config,integration_transport_factory=lambda _:transport,background=False)) as client:
+                base='/api/v1'; route=base+'/integrations/sonarr'; poster=base+'/library/works/sonarr:1/poster'
+                token=client.post(base+'/auth/session',json={'owner_token':config.owner_token}).json()['token']
+                headers={'Authorization':'Bearer '+token}; draft={'url':'http://sonarr:8989','secret':'synthetic-key'}
+                proof=client.post(route+'/connection-test',headers=headers,json=draft).json()['verification']
+                self.assertEqual(client.put(route,headers=headers,json={**draft,'verification':proof}).status_code,200)
+                self.assertEqual(client.get(poster).status_code,401)
+                self.assertEqual(client.get(base+'/library/works/sonarr:999/poster',headers=headers).status_code,404)
+                self.assertEqual(client.get(poster,headers=headers).headers['content-type'],'image/jpeg')
+                self.assertEqual(client.get(poster,headers=headers).status_code,200)
+                self.assertEqual(transport.poster_requests,1)
 
     def test_dns_scope_and_redirect_rejection(self):
         import socket
@@ -191,6 +232,12 @@ class IntegrationTests(TestCase):
         with self.assertRaises(EngineError):
             Client('sonarr','http://sonarr:8989','owner-key',remote).status()
         self.assertEqual(remote.calls,1)
+        class WrongService:
+            def send(self,request,cancellation):
+                return HttpResponse(200,{},b'{"appName":"Radarr","version":"7.0"}')
+        with self.assertRaises(EngineError) as mismatch:
+            Client('sonarr','http://sonarr:8989','owner-key',WrongService()).status()
+        self.assertEqual(str(mismatch.exception.code),'integration_identity_mismatch')
 
     def test_path_mapping_longest_prefix_missing_and_link_guard(self):
         from script_backend.media_client import safe_local
@@ -223,7 +270,7 @@ class IntegrationTests(TestCase):
                 token=client.post('/api/v1/auth/session',json={'owner_token':config.owner_token}).json()['token']
                 headers={'Authorization':'Bearer '+token}
                 draft={'url':url,'secret':'synthetic-secret'}
-                proof=client.post('/api/v1/integrations/sonarr/connection-test',headers=headers,json={**draft,'authorized':True}).json()['verification']
+                proof=client.post('/api/v1/integrations/sonarr/connection-test',headers=headers,json=draft).json()['verification']
                 client.put('/api/v1/integrations/sonarr',headers=headers,json={**draft,'verification':proof,'mappings':[{'source':'/tv','destination':str(root)}]})
                 self.assertEqual(client.post('/api/v1/integrations/sonarr/sync',headers=headers).status_code,200)
                 transport.damaged=True

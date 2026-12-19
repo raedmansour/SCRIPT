@@ -20,6 +20,12 @@ class AutomationSettings(StrictModel):
     provider_limits: dict[Annotated[str,Field(pattern=r'^[A-Za-z0-9_.-]{1,80}$')],Annotated[int,Field(ge=1,le=4)]]=Field(default_factory=dict,max_length=100)
 
 
+class GeneralSettings(StrictModel):
+    automation: AutomationSettings
+    suffix: str=Field(pattern=r'^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$')
+    concurrency: int=Field(ge=1,le=4)
+
+
 class ScopeRequest(StrictModel):
     kind: Literal['episode','season','series','movie','collection']
     work_ids: list[Annotated[str,Field(min_length=1,max_length=120)]]=Field(default_factory=list,max_length=100)
@@ -122,6 +128,15 @@ def attach(router,public,automation,owner,manager):
     def configure(body:AutomationSettings):
         return automation.configure(body.model_dump())
 
+    @router.put('/settings/general')
+    def general(body:GeneralSettings):
+        automation.configure(body.automation.model_dump(),{'suffix':body.suffix,'concurrency':body.concurrency})
+        return automation.service.settings()
+
+    @router.get('/settings/roots')
+    def roots():
+        return {'input_roots':[str(p) for p in automation.service.config.input_roots],'output_roots':[str(p) for p in automation.service.config.output_roots]}
+
     @router.get('/automation/status',response_model=StatusView)
     def status():
         return automation.status()
@@ -129,6 +144,10 @@ def attach(router,public,automation,owner,manager):
     @router.post('/automation/scan',status_code=202,response_model=ScanAck)
     def scan():
         return automation.request_scan()
+
+    @router.post('/automation/refresh')
+    def refresh():
+        return automation.refresh_library()
 
     @router.get('/automation/history')
     def history(offset:int=Query(0,ge=0,le=1000000),limit:int=Query(50,ge=1,le=100)):

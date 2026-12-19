@@ -50,9 +50,9 @@ class MediaTransport:
         if self.outage:
             return HttpResponse(503,{},b'{}')
         if path=='/api/v3/system/status':
-            return response({'version':'4.0'})
+            return response({'version':'4.0','appName':'Radarr' if 'radarr' in url.hostname else 'Sonarr'})
         if path=='/api/system/status':
-            return response({'version':'1.5'})
+            return response({'data':{'bazarr_version':'1.5'}})
         series=self.series+([{'id':2,'title':'New series'}] if self.new else [])
         if path=='/api/v3/series':
             return response(series)
@@ -465,6 +465,24 @@ class AutomationTests(TestCase):
             list(pool.map(self.manager.run,claims))
         self.assertEqual(maximum,2)
         self.assertEqual([self.manager.get(id)['state'] for id in claims],['completed','completed'])
+
+    def test_completed_refresh_rejects_overlap_and_preserves_catalog(self):
+        with self.automation.lock, ThreadPoolExecutor(max_workers=1) as executor:
+            future=executor.submit(self.automation.refresh_library)
+            with self.assertRaises(EngineError) as raised:
+                future.result(timeout=3)
+            self.assertEqual(str(raised.exception.code),'synchronization_busy')
+        result=self.automation.refresh_library()
+        self.assertEqual(result['status'],'idle')
+        self.assertEqual(result['catalog']['series'],1)
+        self.assertEqual(result['catalog']['movies'],1)
+        self.transport.outage=True
+        result=self.automation.refresh_library()
+        self.assertEqual(result['status'],'error')
+        self.assertEqual(result['catalog']['series'],1)
+        self.assertEqual(result['catalog']['movies'],1)
+        self.assertEqual(len(result['failures']),3)
+        self.assertEqual(self.ai.requests,[])
 
     def test_scan_coalescing_and_outage_recovery(self):
         self.ready('Show'); self.sync()

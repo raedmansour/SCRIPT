@@ -154,6 +154,17 @@ class Client:
                 fail('integration_invalid_response')
         fail('integration_unavailable')
 
+    def poster(self,external_id):
+        # Only the service's fixed, size-limited cached poster endpoint is used.
+        if self.kind not in ('sonarr','radarr') or type(external_id)!=int or external_id<=0:
+            fail('not_found')
+        response=self.transport.send(HttpRequest('GET',self.url+f'/api/v3/mediacover/{external_id}/poster-250.jpg',{'X-Api-Key':self.key,'Accept':'image/jpeg'},timeout=10),self.cancellation)
+        if response.status!=200 or response.headers.get('content-type','').split(';')[0].lower()!='image/jpeg':
+            fail('not_found')
+        if not response.body.startswith(b'\xff\xd8') or not response.body.endswith(b'\xff\xd9') or len(response.body)>256_000 or self.key.encode() in response.body:
+            fail('integration_invalid_response')
+        return response.body
+
     def rows(self,path,params=None):
         data=self.get(path,params)
         if not isinstance(data,list) or any(not isinstance(row,dict) for row in data) or len(data)>100000:
@@ -164,12 +175,16 @@ class Client:
         data=self.get('/api/system/status' if self.kind=='bazarr' else '/api/v3/system/status')
         if not isinstance(data,dict):
             fail('integration_invalid_response')
-        name=data.get('appName')
-        if isinstance(name,str) and name.lower()!=self.kind:
-            fail('integration_identity_mismatch')
-        version=data.get('version',data.get('bazarr_version'))
-        if version is None and isinstance(data.get('data'),dict):
-            version=data['data'].get('bazarr_version')
+        if self.kind=='bazarr':
+            source=data.get('data',data)
+            if not isinstance(source,dict) or 'bazarr_version' not in source:
+                fail('integration_identity_mismatch')
+            version=source['bazarr_version']
+        else:
+            name=data.get('appName')
+            if not isinstance(name,str) or name.lower()!=self.kind:
+                fail('integration_identity_mismatch')
+            version=data.get('version')
         if not isinstance(version,str) or not version.strip():
             fail('integration_invalid_response')
         return version[:80]

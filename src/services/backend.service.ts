@@ -1,15 +1,20 @@
-import {api,get,segment} from './api';
+import {api,get,segment,ApiError} from './api';
 import type { Work,Item,Scope,Preview,Admission,Job,Settings,Automation,Status,Provider,Integration,Usage,Price,Activity,Budget,Preferences } from '../types/backend';
 export const backend={
  settings:()=>get<Settings>('/settings'),
  savePreferences:(p:Omit<Preferences,'mode'>)=>api('/settings','PUT',p),
  automation:()=>get<Status>('/automation/status'),
  saveAutomation:(a:Automation)=>api('/automation/settings','PUT',a),
+ saveGeneral:(body:{automation:Automation;suffix:string;concurrency:number})=>api<Settings>('/settings/general','PUT',body),
+ roots:()=>get<{input_roots:string[];output_roots:string[]}>('/settings/roots'),
+ saveEngine:(body:object)=>api<Settings>('/settings/engine','PUT',body),
  mode:(mode:string,allow_paid:boolean,acknowledge_unlimited:boolean)=>api('/processing-mode','PUT',{mode,allow_paid,acknowledge_unlimited}),
  scan:()=>api('/automation/scan','POST'),
+ refreshLibrary:async()=>{const result=await api<{status:string;failures:{kind:string;code:string}[];catalog:{series:number;movies:number;total:number}}>('/automation/refresh','POST');if(result.status!=='idle')throw new ApiError(result.failures[0]?.code||'refresh_failed',400);return result},
  works:(kind:'series'|'movies',offset=0,q='',sort='library',status='all')=>get<Work[]>(`/library/${kind}?offset=${offset}&limit=50&q=${segment(q)}&sort=${sort}&status=${status}`),
+ refreshWork:(id:string)=>api(`/library/works/${segment(id)}/refresh`,'POST'),
  work:(id:string)=>get<Work>('/library/works/'+segment(id)),
- overview:()=>get<{series:number;movies:number;total:number;ready:number;enhanced:number;missing:number}>('/library/overview'),
+ overview:()=>get<{series:number;movies:number;total:number;ready:number;enhanced:number;missing:number;unavailable:number;no_media:number;inaccessible:number}>('/library/overview'),
  items:(work:string,offset=0,season?:number,signal?:AbortSignal)=>get<Item[]>(`/library/works/${segment(work)}/items?offset=${offset}&limit=50${season!==undefined?'&season='+season:''}`,signal),
  seasons:(work:string)=>get<{season:number;items:number}[]>(`/library/works/${segment(work)}/seasons`),
  select:(id:string,language:string,name:string|null,digest:string|null)=>api(`/library/files/${segment(id)}/selection/${language}`,'PUT',{name,digest}),
@@ -27,7 +32,7 @@ export const backend={
  active:(provider_id:string,model:string)=>api('/selection','PUT',{provider_id,model}),
  deselect:()=>api('/selection','DELETE'),
  integrations:()=>get<Integration[]>('/integrations'),
- saveIntegration:(kind:string,body:object)=>api(`/integrations/${kind}`,'PUT',body),
+ saveIntegration:(kind:string,body:object)=>api<Integration>(`/integrations/${kind}`,'PUT',body),
  testIntegration:(kind:string,body:object)=>api<{verification:string}>(`/integrations/${kind}/connection-test`,'POST',body),
  sync:(kind:string)=>api(`/integrations/${kind}/sync`,'POST'),
  usage:(period:'day'|'month'|'all',job?:string)=>get<Usage>(`/usage?period=${period}${job?'&job_id='+segment(job):''}`),

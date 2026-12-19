@@ -83,8 +83,11 @@ class Automation:
         with self.db.transaction() as c:
             return setting(c,'automation')
 
-    def configure(self,values):
+    def configure(self,values,preferences=None):
         with self.db.transaction(True) as c:
+            if preferences is not None:
+                current=setting(c,'preferences')
+                self.service.preferences({**current,**preferences},connection=c)
             previous=setting(c,'automation')
             save_setting(c,'automation',values)
             runtime=setting(c,'scheduler')
@@ -185,15 +188,28 @@ class Automation:
                 event_log(c,'scan',code='partial_failure' if failures else 'completed',details={'origin':origin,'failures':failures})
             self.manager.wake.set()
 
-    def integration_sync(self,kind):
+    def refresh_library(self):
         if not self.lock.acquire(blocking=False):
             fail('synchronization_busy')
         try:
-            result=self.catalog.sync(kind,scan_subtitles=False,cancellation=self.cancellation)
+            if not self.enabled_services():
+                fail('integration_missing_prerequisites')
+            self.scan('manual')
+            with self.db.transaction() as c:
+                runtime=setting(c,'scheduler')
+            return {'status':runtime['status'],'failures':runtime['error'] or [],'last_success':runtime['last_success'],'catalog':self.catalog.overview()}
+        finally:
+            self.lock.release()
+
+    def integration_sync(self,kind,target=None):
+        if not self.lock.acquire(blocking=False):
+            fail('synchronization_busy')
+        try:
+            result=self.catalog.sync(kind,target=target,scan_subtitles=False,cancellation=self.cancellation)
             self.discovery.refresh_index()
             if kind!='bazarr':
                 with self.db.transaction() as c:
-                    ids=[r[0] for r in c.execute('SELECT f.id FROM media_files f JOIN media_works w ON w.id=f.work_id WHERE w.service=? AND f.available=1',(kind,))]
+                    ids=[r[0] for r in c.execute('SELECT f.id FROM media_files f JOIN media_works w ON w.id=f.work_id WHERE w.service=? AND f.available=1 AND (? IS NULL OR w.id=?)',(kind,target,f'{kind}:{target}'))]
                 self.discovery.reconcile(ids,origin='manual',force=True)
             self.wake.set()
             return result

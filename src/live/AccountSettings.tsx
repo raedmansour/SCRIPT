@@ -1,5 +1,4 @@
 import {useState} from 'react';
-import {Panel} from '../components/ui/Panel';
 import {Input} from '../components/ui/Input';
 import {Button} from '../components/ui/Button';
 import {useI18n} from '../i18n';
@@ -9,7 +8,7 @@ import {Notice,ActionNotice,useAction} from './common';
 import {useSession} from './Session';
 
 export function AccountSettings(){
-  const {t,language,setLanguage}=useI18n();
+  const {t}=useI18n();
   const {signInAgain,logout}=useSession();
   const account=useRemote(auth.account,'account');
   const action=useAction();
@@ -22,7 +21,7 @@ export function AccountSettings(){
     if(changed){setCurrent('');setPassword('');setConfirmation('');signInAgain()}
   }
   return <>
-    <Panel title={t('Account')}>
+    <section className="panel"><details><summary className="config-summary">{t('Account')}</summary>
       <div className="form-body">
         <Notice error={account.error} loading={!account.data}/>
         {account.data&&<p>{t('Current username')}: <bdi>{account.data.username}</bdi></p>}
@@ -37,11 +36,6 @@ export function AccountSettings(){
         </div>
         <ActionNotice {...action}/>
       </div>
-    </Panel>
-    <Panel title={t('Language')}>
-      <div className="form-body">
-        <div className="segmented"><button lang="en" aria-pressed={language==='en'} onClick={()=>setLanguage('en')}>English</button><button lang="ar" aria-pressed={language==='ar'} onClick={()=>setLanguage('ar')}>العربية</button></div>
-      </div>
-    </Panel>
+    </details></section>
   </>
 }

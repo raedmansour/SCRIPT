@@ -451,6 +451,40 @@ class BackendTests(TestCase):
         self.assertEqual(self.service.ledger.summary(job).requests,1)
         self.assertEqual(len(list(self.project.out.glob('*.srt'))),0)
 
+    def test_unified_settings_transaction(self):
+        self.manager.close()
+        self.transport.handler=lambda req,cancel:response({'data':[{'id':'fixture-model'}]})
+        with TestClient(create_app(self.config,transport_factory=lambda _:self.transport,background=False)) as client:
+            base='/api/v1'
+            token=client.post(base+'/auth/session',json={'owner_token':self.config.owner_token}).json()['token']
+            headers={'Authorization':'Bearer '+token}
+            def call(method,path,body=None):
+                return client.request(method,base+path,headers=headers,json=body)
+            settings=call('GET','/settings').json()
+            automation=call('GET','/automation/settings').json()
+            general={'automation':{**automation,'retry_minutes':17},'suffix':'CHECK','concurrency':3}
+            self.assertEqual(call('PUT','/settings/general',general).status_code,200)
+            self.assertEqual(call('GET','/settings').json()['preferences']['suffix'],'CHECK')
+            self.assertEqual(call('GET','/automation/settings').json()['retry_minutes'],17)
+            draft={'kind':'openai','model':'fixture-model','secret':'synthetic-engine-key'}
+            engine={'budget':{'currency':'USD','monthly':'12'},'review':True,'timing':'english-authoritative','max_requests':20,'batch_size':4,'context_cues':2,'provider_id':'fixture','provider':draft,'activate':True}
+            self.assertEqual(call('PUT','/settings/engine',engine).status_code,400)
+            after=call('GET','/settings').json()
+            self.assertEqual(after['budget'],settings['budget'])
+            self.assertFalse(after['preferences']['review'])
+            self.assertEqual(call('GET','/providers').json(),[])
+            proof=call('POST','/providers/fixture/connection-test',draft).json()['verification']
+            engine['provider']={**draft,'verification':proof}
+            saved=call('PUT','/settings/engine',engine)
+            self.assertEqual(saved.status_code,200,saved.text)
+            self.assertEqual(saved.json()['active']['provider_id'],'fixture')
+            self.assertEqual(saved.json()['preferences']['suffix'],'CHECK')
+            self.assertTrue(saved.json()['preferences']['review'])
+            self.assertNotIn('synthetic-engine-key',call('GET','/providers').text)
+            engine.pop('provider');engine['activate']=False;engine['budget']['monthly']='13'
+            self.assertEqual(call('PUT','/settings/engine',engine).status_code,200)
+            self.assertEqual(len(self.transport.requests),1)
+
     def test_api_auth_validation_explicit_metadata_and_redaction(self):
         self.manager.close()
         self.transport.handler=lambda req,cancel:response({'data':[{'id':'fixture-model'}]})

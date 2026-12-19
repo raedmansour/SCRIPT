@@ -80,7 +80,7 @@ def main():
             assert call('/settings')['preferences']['mode']=='manual'
             for kind,url in zip(('sonarr','radarr'),endpoints):
                 draft={'url':url,'secret':'synthetic-integration-key'}
-                proof=call('/integrations/'+kind+'/connection-test','POST',{**draft,'authorized':True})['verification']
+                proof=call('/integrations/'+kind+'/connection-test','POST',draft)['verification']
                 call('/integrations/'+kind,'PUT',{**draft,'verification':proof,'mappings':[{'source':'/media','destination':str(media)}]})
                 call('/integrations/'+kind+'/sync','POST',{})
             draft={'kind':'openai','model':'fixture-model','secret':'synthetic-ai-key'}

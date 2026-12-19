@@ -1,4 +1,5 @@
 """Persistent catalog synchronization and trusted scope previews."""
+from collections import OrderedDict
 from pathlib import Path
 from threading import RLock
 import hashlib
@@ -42,14 +43,24 @@ class Catalog:
         self.transport_factory=transport_factory or integration_transport
         self.lock=RLock()
         self.verification_key=secrets.token_bytes(32)
+        self.poster_lock=RLock()
+        self.posters=OrderedDict()
 
     def configuration(self):
         with self.db.transaction() as c:
-            return [self.public(r) for r in c.execute('SELECT * FROM integrations ORDER BY kind')]
+            result=[]
+            for row in c.execute('SELECT * FROM integrations ORDER BY kind'):
+                view=self.public(row)
+                if row['kind']=='bazarr':
+                    view['catalog_count']=c.execute('SELECT count(*) FROM bazarr_metadata').fetchone()[0]
+                else:
+                    view['catalog_count']=c.execute('SELECT count(*) FROM media_works WHERE service=? AND available=1',(row['kind'],)).fetchone()[0]
+                result.append(view)
+            return result
 
     @staticmethod
     def public(row):
-        return {k:row[k] for k in ('kind','url','enabled','status','last_success','last_full_sync','error','version')}|{'mappings':decode(row['mappings']),'credential_present':row['secret'] is not None,'progress':decode(row['progress']) if row['progress'] else None}
+        return {k:row[k] for k in ('kind','url','status','last_success','last_full_sync','error','version')}|{'enabled':bool(row['enabled']),'mappings':decode(row['mappings']),'credential_present':row['secret'] is not None,'progress':decode(row['progress']) if row['progress'] else None}
 
     def configure(self,kind,url,enabled,mappings,secret=None,remove_credential=False, *, owner_verified=False):
         if kind not in KINDS:
@@ -67,13 +78,14 @@ class Catalog:
             encrypted=old['secret'] if old and old['url']==url else None
             if remove_credential:
                 encrypted=None
+                enabled=False
             elif secret is not None:
                 if not 1<=len(secret)<=4000 or any(not 32<ord(x)<127 for x in secret):
                     fail('configuration')
                 encrypted=self.service.vault.cipher.encrypt((kind+':'+url+':'+secret).encode())
             c.execute('INSERT INTO integrations(kind,url,enabled,mappings,secret,status) VALUES (?,?,?,?,?,?) ON CONFLICT(kind) DO UPDATE SET url=excluded.url,enabled=excluded.enabled,mappings=excluded.mappings,secret=excluded.secret,status=excluded.status,error=NULL,version=NULL,progress=NULL,last_success=CASE WHEN integrations.url=excluded.url THEN integrations.last_success ELSE NULL END',
                       (kind,url,int(enabled),encode(mappings),encrypted,'configured' if enabled else 'disabled'))
-            if old and old['url']==url and old['secret']==encrypted and old['enabled']==int(enabled):
+            if old and old['url']==url and old['secret']==encrypted and old['enabled']==int(enabled) and not remove_credential:
                 c.execute('UPDATE integrations SET status=?,error=?,version=?,progress=? WHERE kind=?',(old['status'],old['error'],old['version'],old['progress'],kind))
             if old and old['url']!=url and kind!='bazarr':
                 c.execute('UPDATE media_works SET available=0 WHERE service=?',(kind,))
@@ -100,9 +112,7 @@ class Catalog:
         data=encode([kind,url,secret,revision.hex(),expiry]).encode()
         return hmac.new(self.verification_key,data,hashlib.sha256).hexdigest()
 
-    def test_draft(self,kind,url,secret,authorized):
-        if not authorized:
-            fail('unsafe_integration_endpoint')
+    def test_draft(self,kind,url,secret):
         with self.lock:
             url,key,revision,_=self.draft(kind,url,secret)
             version=Client(kind,url,key,self.transport_factory(url)).status()
@@ -114,7 +124,7 @@ class Catalog:
             with self.db.transaction() as c:
                 old=c.execute('SELECT * FROM integrations WHERE kind=?',(kind,)).fetchone()
             unchanged=old and old['url']==url.rstrip('/') and secret is None
-            if remove or (unchanged and (not enabled or old['enabled'])):
+            if remove or (unchanged and not verification and (not enabled or old['enabled'])):
                 if not unchanged:
                     fail('integration_verification_required')
                 return self.configure(kind,url,enabled,mappings,None,remove,owner_verified=True),False
@@ -127,6 +137,7 @@ class Catalog:
                 valid=False
             if not valid:
                 fail('integration_verification_required')
+            enabled=True if old is None or old['secret'] is None else enabled
             result=self.configure(kind,url,enabled,mappings,secret,False,owner_verified=True)
             return result,enabled
 
@@ -170,6 +181,7 @@ class Catalog:
         if not self.lock.acquire(blocking=False):
             fail('synchronization_busy')
         try:
+            started=time.monotonic()
             client,mappings=self.client(kind,cancellation)
             with self.db.transaction() as c:
                 previous_status=c.execute('SELECT status FROM integrations WHERE kind=?',(kind,)).fetchone()[0]
@@ -216,7 +228,11 @@ class Catalog:
             if target is None:
                 with self.db.transaction(True) as c:
                     c.execute('UPDATE integrations SET last_full_sync=last_success WHERE kind=?',(kind,))
-            return {'kind':kind,'status':'synchronized','items':count}
+            metrics={'requests':client.requests,'duration_ms':round((time.monotonic()-started)*1000)}
+            with self.db.transaction(True) as c:
+                progress=decode(c.execute('SELECT progress FROM integrations WHERE kind=?',(kind,)).fetchone()[0])
+                c.execute('UPDATE integrations SET progress=? WHERE kind=?',(encode({**progress,**metrics}),kind))
+            return {'kind':kind,'status':'synchronized','items':count,**metrics}
         except EngineError as exc:
             self.update(kind,'error',str(exc.code))
             raise
@@ -287,6 +303,8 @@ class Catalog:
             if work_id in new_works:
                 fail('integration_duplicate_identity')
             new_works[work_id]=media_meta(work)
+            if isinstance(work.get('images'),list):
+                new_works[work_id]['poster_available']=any(isinstance(image,dict) and image.get('coverType')=='poster' for image in work['images'])
             sources[work_id]=(work.get('path') if isinstance(work.get('path'),str) else None,work_summary(work))
             if kind=='sonarr':
                 episodes=client.rows('/api/v3/episode',{'seriesId':external})
@@ -370,15 +388,19 @@ class Catalog:
               count(m.id) AS total,
               sum(CASE WHEN m.state='ready' THEN 1 ELSE 0 END) AS ready,
               sum(CASE WHEN m.state='already-enhanced' THEN 1 ELSE 0 END) AS enhanced,
-              sum(CASE WHEN m.state IN ('both-missing','arabic-missing','english-missing') THEN 1 ELSE 0 END) AS missing
+              sum(CASE WHEN m.state IN ('both-missing','arabic-missing','english-missing') THEN 1 ELSE 0 END) AS missing,
+              sum(CASE WHEN m.state IN ('media-unavailable','path-mapping-required','trusted-library-root-required','unsafe-media-path') THEN 1 ELSE 0 END) AS unavailable,
+              sum(CASE WHEN m.file_count=0 THEN 1 ELSE 0 END) AS no_media,
+              sum(CASE WHEN m.file_count>0 AND m.state IN ('media-unavailable','path-mapping-required','trusted-library-root-required','unsafe-media-path') THEN 1 ELSE 0 END) AS inaccessible
             FROM media_works w LEFT JOIN (
-              SELECT i.id,i.work_id,CASE WHEN i.available=0 OR w2.available=0 OR count(f.id)=0 THEN 'media-unavailable'
+              SELECT i.id,i.work_id,count(f.id) AS file_count,CASE WHEN i.available=0 OR w2.available=0 OR count(f.id)=0 THEN 'media-unavailable'
               WHEN count(f.id)>1 THEN 'ambiguous'
               WHEN (g.enabled=0 OR g.status<>'synchronized' OR g.last_success IS NULL) AND max(f.state) IN ('ready','already-enhanced','enhanced-stale','output-unverified') THEN 'catalog-stale'
               ELSE max(f.state) END AS state
               FROM media_items i JOIN media_works w2 ON w2.id=i.work_id
               JOIN integrations g ON g.kind=w2.service
               LEFT JOIN media_links l ON l.item_id=i.id LEFT JOIN media_files f ON f.id=l.file_id AND f.available=1
+              WHERE i.available=1 AND w2.available=1
               GROUP BY i.id
             ) m ON m.work_id=w.id GROUP BY w.id
         """).fetchall()
@@ -386,14 +408,14 @@ class Catalog:
     def overview(self):
         with self.db.transaction() as c:
             rows=self.summaries(c)
-            return {key:sum(r[key] or 0 for r in rows) for key in ('total','ready','enhanced','missing')} | {'series':sum(r['service']=='sonarr' and r['available'] for r in rows),'movies':sum(r['service']=='radarr' and r['available'] for r in rows)}
+            return {key:sum(r[key] or 0 for r in rows) for key in ('total','ready','enhanced','missing','unavailable','no_media','inaccessible')} | {'series':sum(r['service']=='sonarr' and r['available'] for r in rows),'movies':sum(r['service']=='radarr' and r['available'] for r in rows)}
 
     def works(self,kind,offset,limit,query='',sort='library',status='all'):
         with self.db.transaction() as c:
             rows=[]
             for r in self.summaries(c):
                 if r['service']!=kind:continue
-                meta=decode(r['metadata']); summary={k:r[k] or 0 for k in ('total','ready','enhanced','missing')}
+                meta=decode(r['metadata']); summary={k:r[k] or 0 for k in ('total','ready','enhanced','missing','unavailable','no_media','inaccessible')}
                 if query.casefold() not in str(meta.get('title','')).casefold():continue
                 if status=='completed' and not (summary['total'] and summary['enhanced']==summary['total']):continue
                 if status=='incomplete' and summary['enhanced']==summary['total']:continue
@@ -405,6 +427,29 @@ class Catalog:
             elif sort=='completion':rows.sort(key=lambda r:r['summary']['enhanced']/max(1,r['summary']['total']),reverse=True)
             else:rows.sort(key=lambda r:r['id'])
             return rows[offset:offset+limit]
+
+    def poster(self,work_id):
+        with self.db.transaction() as c:
+            row=c.execute('SELECT service,metadata FROM media_works WHERE id=? AND available=1',(work_id,)).fetchone()
+        if not row or not decode(row['metadata']).get('poster_available'):
+            fail('not_found')
+        kind,external_id=work_id.split(':')
+        if kind!=row['service'] or kind not in ('sonarr','radarr') or not external_id.isdecimal():
+            fail('not_found')
+        client,_=self.client(kind)
+        key=(work_id,client.url,hashlib.sha256(client.key.encode()).digest())
+        with self.poster_lock:
+            cached=self.posters.get(key)
+            if cached and cached[0]>time.monotonic():
+                self.posters.move_to_end(key)
+                return cached[1]
+        data=client.poster(int(external_id))
+        with self.poster_lock:
+            self.posters[key]=(time.monotonic()+900,data)
+            self.posters.move_to_end(key)
+            while len(self.posters)>64:
+                self.posters.popitem(last=False)
+        return data
 
     def work(self,id):
         with self.db.transaction() as c:
