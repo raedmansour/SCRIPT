@@ -680,5 +680,8 @@
   "partial_failure": "partial_failure",
   "coalesced": "coalesced",
   "automation_updated": "automation_updated",
-  "automatic_baseline_established": "automatic_baseline_established"
+  "automatic_baseline_established": "automatic_baseline_established",
+  "Application error": "Application error",
+  "The interface encountered an unexpected error. Reload to continue.": "The interface encountered an unexpected error. Reload to continue.",
+  "Reload application": "Reload application"
 }

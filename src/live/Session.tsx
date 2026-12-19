@@ -25,22 +25,23 @@ export function SessionGate({children}:{children:ReactNode}){
   },[]);
   useEffect(()=>{
     onSessionExpired(()=>{signInAgain();setError('session_expired')});
-    return()=>onSessionExpired(()=>{});
+    return()=>{onSessionExpired(()=>{});};
   },[signInAgain]);
   useEffect(()=>{
     let alive=true;
+    const controller=new AbortController();
     async function load(){
       setView('loading');
       setError('');
       try{
-        const status=await auth.status();
+        const status=await auth.status(controller.signal);
         if(!alive)return;
         if(!status.initialized){
           setView(status.setup_available?'setup':'migration');
           return;
         }
         try{
-          await auth.session();
+          await auth.session(controller.signal);
           if(alive){setAuthenticated(true);setView('signed')}
         }catch(e){
           if(!alive)return;
@@ -52,7 +53,7 @@ export function SessionGate({children}:{children:ReactNode}){
       }
     }
     void load();
-    return()=>{alive=false};
+    return()=>{alive=false;controller.abort()};
   },[revision]);
   const submit=async(e:FormEvent)=>{
     e.preventDefault();

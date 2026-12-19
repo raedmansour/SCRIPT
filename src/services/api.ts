@@ -62,8 +62,8 @@ export function get<T>(path:string,signal?:AbortSignal):Promise<T>{
 }
 export const segment=encodeURIComponent;
 export const auth={
-  status:()=>api<{initialized:boolean;setup_available:boolean}>('/auth/status'),
-  session:()=>api<{authenticated:boolean}>('/auth/session'),
+  status:(signal?:AbortSignal)=>api<{initialized:boolean;setup_available:boolean}>('/auth/status','GET',undefined,signal),
+  session:(signal?:AbortSignal)=>api<{authenticated:boolean}>('/auth/session','GET',undefined,signal),
   setup:(username:string,password:string,confirmation:string)=>api('/auth/setup','POST',{username,password,confirmation}),
   login:(username:string,password:string,remember:boolean)=>api('/auth/login','POST',{username,password,remember}),
   logout:()=>api('/auth/session','DELETE'),

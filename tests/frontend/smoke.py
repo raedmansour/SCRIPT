@@ -78,7 +78,8 @@ def main():
                 url=f'http://127.0.0.1:{fp}/'
                 time.sleep(1)
                 start=time.monotonic()
-                evidence=ROOT/'docs/stage05-evidence'
+                evidence=Path(os.environ.get('SCRIPT_TEST_EVIDENCE',str(ROOT/'docs/stage05-evidence')))
+                evidence.mkdir(parents=True,exist_ok=True)
                 page.goto(url)
                 expect(page.get_by_role('heading',name='Create owner account')).to_be_visible()
                 page.screenshot(path=evidence/'setup-en-desktop.png')
@@ -292,7 +293,9 @@ def main():
                 wait_for(request_started.is_set,15)
                 page.get_by_role('link',name='Queue').click()
                 new_job=page.locator('.job-row-live').filter(has=page.get_by_text('New.mkv',exact=True))
-                new_job.get_by_role('button',name='Pause').click()
+                with page.expect_response(lambda r:r.url.endswith('/pause') and r.request.method=='POST') as pause_response:
+                    new_job.get_by_role('button',name='Pause').click()
+                assert pause_response.value.ok
                 release_request.set()
                 expect(new_job.get_by_role('button',name='Resume')).to_be_visible(timeout=20000)
                 release_request.clear()
@@ -303,7 +306,9 @@ def main():
                 resume.get_by_role('button',name='Resume').click()
                 expect(resume).not_to_be_visible()
                 wait_for(request_started.is_set,15)
-                new_job.get_by_role('button',name='Cancel').click()
+                with page.expect_response(lambda r:r.url.endswith('/cancel') and r.request.method=='POST') as cancel_response:
+                    new_job.get_by_role('button',name='Cancel').click()
+                assert cancel_response.value.ok
                 release_request.set()
                 expect(new_job.get_by_role('button',name='Retry')).to_be_visible(timeout=20000)
                 new_job.get_by_role('button',name='Retry').click()

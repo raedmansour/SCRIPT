@@ -92,3 +92,7 @@ Stage 05 connects the approved V3.4 frontend to the actual /api/v1 backend, with
 - Screenshots and browser evidence use isolated SQLite/media data and mocked external transports. They establish frontend/backend engineering behavior. Real media-service compatibility, live provider pricing and cinematic Arabic translation quality remain unqualified.
 
 Stage 05 awaits owner review; do not begin deployment until explicitly authorized.
+
+## Stage 05.01 frontend runtime stability
+
+The owner-observed blank-screen crash was reproduced in the actual authenticated Brave development session. LiveLayout implicitly returned the Promise returned by newer browsers' scrollTo; React StrictMode interpreted it as a cleanup function. The effect now returns undefined, initialization aborts on cleanup, scope previews use the keyed remote lifecycle, and a localized runtime boundary provides reload recovery. StrictMode remains enabled. The development browser regression deliberately supplies a Promise-returning scroll API and checks console cleanup warnings and uncaught exceptions. See the [Stage 05.01 report](docs/stage05.01-report.md) and [browser regression](tests/frontend/stability.py). Preserve owner data and use this test alongside production smoke for future frontend changes.

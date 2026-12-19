@@ -680,5 +680,8 @@
   "partial_failure": "فشل جزئي",
   "coalesced": "تم دمج الطلب",
   "automation_updated": "تم تحديث الأتمتة",
-  "automatic_baseline_established": "تم تسجيل خط الأساس للمعالجة التلقائية"
+  "automatic_baseline_established": "تم تسجيل خط الأساس للمعالجة التلقائية",
+  "Application error": "خطأ في التطبيق",
+  "The interface encountered an unexpected error. Reload to continue.": "واجهت الواجهة خطأ غير متوقع. أعد التحميل للمتابعة.",
+  "Reload application": "إعادة تحميل التطبيق"
 }
