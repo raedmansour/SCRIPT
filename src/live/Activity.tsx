@@ -8,6 +8,7 @@ import {Dialog} from '../components/ui/Dialog';
 import {Status} from '../components/ui/Status';
 import {Progress} from '../components/ui/Progress';
 import {backend} from '../services/backend.service';
+import {useIncremental} from '../hooks/useIncremental';
 import {useRemote} from '../hooks/useRemote';
 import type {Job,Money,Usage} from '../types/backend';
 import {Notice,ActionNotice,useAction} from './common';
@@ -74,8 +75,16 @@ function JobRow({job,refresh}:{job:Job;refresh?:()=>void}){
     </Dialog>
   </div>
 }
-export function JobList({jobs,error,refresh,compact=false}:{jobs?:Job[];error?:string;refresh?:()=>void;compact?:boolean}){const {t}=useI18n();return <><Notice error={error} loading={!jobs}/>{jobs?.length===0&&<p className="form-body">{t('No jobs')}</p>}{jobs?.map(j=>compact?<div className="job-row" key={j.id}><div className="grow"><h3><bdi>{j.media?.filename||j.id}</bdi></h3><p><bdi>{j.provider_id}/{j.model}</bdi></p>{j.progress&&<Progress value={j.progress.total?100*j.progress.completed/j.progress.total:0}/>}</div><Status kind={j.state==='completed'?'completed':j.state==='processing'?'processing':j.state==='queued'?'queued':j.state==='failed'?'failed':'neutral'} label={j.state}/></div>:<JobRow key={j.id} job={j} refresh={refresh}/>)}</>}
-function JobPage({history=false}:{history?:boolean}){const {t}=useI18n();const [offset,setOffset]=useState(0);const d=useRemote(()=>history?backend.history(offset):backend.jobs(offset),String(history)+offset,8000);return <><PageHeader title={t(history?'History':'Queue')} description={t('Processing activity')} icon={history?History:ListOrdered} action={<Button onClick={d.refresh}>{t('Refresh')}</Button>}/><Panel title={t(history?'History':'Processing queue')}><JobList jobs={d.data} error={d.error} refresh={history?undefined:d.refresh}/><div className="heading-actions form-body"><Button disabled={!offset} onClick={()=>setOffset(v=>v-50)}>{t('Previous')}</Button><Button disabled={(d.data?.length||0)<50} onClick={()=>setOffset(v=>v+50)}>{t('Next')}</Button></div></Panel></>}
+export function JobList({jobs,error,refresh,compact=false}:{jobs?:Job[];error?:string;refresh?:()=>void;compact?:boolean}){const {t}=useI18n();return <><Notice error={error} loading={!jobs}/>{jobs?.length===0&&<div className="queue-empty"><ListOrdered size={34}/><strong>{t('No jobs')}</strong></div>}{jobs?.map(j=>compact?<div className="job-row" key={j.id}><div className="grow"><h3><bdi>{j.media?.filename||j.id}</bdi></h3><p><bdi>{j.provider_id}/{j.model}</bdi></p>{j.progress&&<Progress value={j.progress.total?100*j.progress.completed/j.progress.total:0}/>}</div><Status kind={j.state==='completed'?'completed':j.state==='processing'?'processing':j.state==='queued'?'queued':j.state==='failed'?'failed':'neutral'} label={j.state}/></div>:<JobRow key={j.id} job={j} refresh={refresh}/>)}</>}
+function JobPage({history=false}:{history?:boolean}){
+ const {t,date}=useI18n();const [query,setQuery]=useState(''),[filter,setFilter]=useState('All statuses');
+ const d=useIncremental(offset=>history?backend.history(offset):backend.jobs(offset),String(history),8000);
+ const rows=d.data?.filter(j=>(filter==='All statuses'||j.state===filter)&&(!query||[j.media?.filename,j.id,j.model].join(' ').toLowerCase().includes(query.toLowerCase())));
+ return <><PageHeader title={t(history?'History':'Queue')} icon={history?History:ListOrdered} action={<Button onClick={d.refresh}>{t('Refresh')}</Button>}/>
+ {history&&<div className="library-toolbar"><SearchInput value={query} onChange={setQuery} placeholder={t('Search')}/><Select label={t('Filter status')} value={filter} onChange={setFilter} options={['All statuses','completed','failed','cancelled']}/></div>}
+ {!history&&d.data&&<div className="queue-summary">{[['Processing',d.data.filter(j=>['processing','preparing'].includes(j.state)).length],['Queued',d.data.filter(j=>j.state==='queued').length],['Engine',t(d.data.some(j=>['processing','preparing'].includes(j.state))?'Processing':'Idle')]].map(([label,value])=><div key={label}><small>{t(String(label))}</small><strong>{value}</strong></div>)}</div>}
+ <Panel title={t(history?'History':'Processing queue')}>{history&&rows?.length?rows.map(j=><details className="history-entry" key={j.id}><summary className="history-row"><strong className="grow"><bdi>{j.media?.filename||j.scope.reference}</bdi></strong><small>{date(j.updated)}</small><Status kind={j.state==='completed'?'completed':j.state==='failed'?'failed':'neutral'} label={j.state}/></summary><JobRow job={j}/></details>):<JobList jobs={rows} error={d.error} refresh={history?undefined:d.refresh}/>}<div ref={d.sentinel}/></Panel></>
+}
 export function Queue(){return <JobPage/>}
 export function HistoryPage(){return <JobPage history/>}
 export function Logs(){

@@ -58,6 +58,10 @@ def attach(router,catalog,automation=None):
                     pass  # Configuration is saved; synchronization status records failure.
             if automation is not None:
                 automation.discovery.refresh_index()
+                if not initial and kind!='bazarr':
+                    with catalog.db.transaction() as c:
+                        ids=[r[0] for r in c.execute('SELECT f.id FROM media_files f JOIN media_works w ON w.id=f.work_id WHERE w.service=? AND f.available=1',(kind,))]
+                    automation.discovery.reconcile(ids,origin='baseline')
             response=next(row for row in catalog.configuration() if row['kind']==kind)
             if sync_result is not None:
                 response['sync_result']=sync_result

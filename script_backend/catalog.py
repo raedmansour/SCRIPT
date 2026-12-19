@@ -77,7 +77,10 @@ class Catalog:
             if source in seen:
                 fail('duplicate_mapping')
             seen.add(source)
-            safe_local(Path(m['destination']),self.config.input_roots,directory=True)
+            destination=Path(m['destination'])
+            if not any(destination.is_absolute() and destination.is_relative_to(root.absolute()) for root in self.config.input_roots):
+                fail('trusted_library_root_required')
+            safe_local(destination,self.config.input_roots,directory=True)
         with self.lock,self.db.transaction(True) as c:
             old=c.execute('SELECT * FROM integrations WHERE kind=?',(kind,)).fetchone()
             encrypted=old['secret'] if old and old['url']==url else None

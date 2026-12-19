@@ -55,7 +55,9 @@ def plan_estimates(arabic,english,options,acknowledge_unmatched=False):
 
 class Service:
     def __init__(self, config, *, transport_factory=None):
-        self.config = config
+        self.config = replace(config)
+        self.host_input_roots = config.input_roots
+        self.host_output_roots = config.output_roots
         self.db = Database(config.directory)
         self.vault = Vault(self.db, config.encryption_key)
         self.sessions = Sessions(self.db, config.owner_token)
@@ -65,6 +67,7 @@ class Service:
 
     def initialize(self):
         self.db.initialize()
+        self.apply_media_roots(self.media_roots())
         with self.db.transaction(True) as connection:
             if self.config.owner_token:
                 connection.execute('UPDATE auth_state SET legacy_required=1 WHERE id=1')
@@ -82,6 +85,36 @@ class Service:
                 snap=decode(job['snapshot'])
                 path=Path(snap['pair']['output']) / output_name(Path(snap['pair']['arabic']),snap['options']['suffix'])
                 connection.execute('UPDATE jobs SET output_key=? WHERE id=?',(fingerprint(os.path.normcase(str(path))),job['id']))
+
+    def media_roots(self):
+        with self.db.transaction() as c:
+            row=c.execute("SELECT value FROM settings WHERE name='media_roots'").fetchone()
+            return decode(row[0]) if row else []
+
+    def apply_media_roots(self, roots):
+        paths=tuple(Path(root) for root in roots)
+        object.__setattr__(self.config,'input_roots',tuple(dict.fromkeys((*self.host_input_roots,*paths))))
+        object.__setattr__(self.config,'output_roots',tuple(dict.fromkeys((*self.host_output_roots,*paths))))
+
+    def save_media_roots(self, roots):
+        from .media_client import safe_local
+        validated=[]
+        for value in roots:
+            path=Path(value)
+            if not path.is_absolute() or path==Path(path.anchor) or '..' in path.parts:
+                fail('invalid_media_folder')
+            try:
+                path=safe_local(path,(path,),directory=True)
+            except EngineError:
+                fail('invalid_media_folder')
+            if path == Path(path.anchor) or path.is_relative_to(self.config.directory.resolve()) or self.config.directory.resolve().is_relative_to(path):
+                fail('invalid_media_folder')
+            if str(path) not in validated:
+                validated.append(str(path))
+        with self.db.transaction(True) as c:
+            c.execute("INSERT INTO settings(name,value) VALUES ('media_roots',?) ON CONFLICT(name) DO UPDATE SET value=excluded.value",(encode(validated),))
+        self.apply_media_roots(validated)
+        return validated
 
     def settings(self):
         with self.db.transaction() as connection:

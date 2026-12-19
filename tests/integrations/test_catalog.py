@@ -34,6 +34,28 @@ class FixtureTransport:
 
 
 class IntegrationTests(TestCase):
+    def test_owner_media_root_authorization_persists_and_can_be_removed(self):
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            media=root/'media'
+            media.mkdir()
+            config=Config(root/'data',Fernet.generate_key().decode(),'owner-'+'x'*40)
+            base='/api/v1'
+            with TestClient(create_app(config,background=False)) as client:
+                token=client.post(base+'/auth/session',json={'owner_token':config.owner_token}).json()['token']
+                headers={'Authorization':'Bearer '+token}
+                self.assertEqual(client.put(base+'/settings/roots',json={'roots':[str(media)]}).status_code,401)
+                self.assertEqual(client.put(base+'/settings/roots',headers=headers,json={'roots':[str(root.anchor)]}).status_code,400)
+                self.assertEqual(client.put(base+'/settings/roots',headers=headers,json={'roots':[str(root/'missing')]}).status_code,400)
+                saved=client.put(base+'/settings/roots',headers=headers,json={'roots':[str(media)]})
+                self.assertEqual(saved.status_code,200,saved.text)
+                self.assertEqual(saved.json()['editable_roots'],[str(media.resolve())])
+            with TestClient(create_app(config,background=False)) as client:
+                self.assertEqual(client.get(base+'/settings/roots',headers=headers).json()['editable_roots'],[str(media.resolve())])
+                reply=client.put(base+'/settings/roots',headers=headers,json={'roots':[]})
+                self.assertEqual(reply.json()['input_roots'],[])
+                self.assertEqual(reply.json()['output_roots'],[])
+
     def test_authenticated_catalog_discovery_restart_and_removal(self):
         with TemporaryDirectory() as tmp:
             root=Path(tmp); media=root/'media'; media.mkdir()

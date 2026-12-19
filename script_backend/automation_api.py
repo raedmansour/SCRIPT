@@ -26,6 +26,10 @@ class GeneralSettings(StrictModel):
     concurrency: int=Field(ge=1,le=4)
 
 
+class MediaRoots(StrictModel):
+    roots: list[str]=Field(max_length=50)
+
+
 class ScopeRequest(StrictModel):
     kind: Literal['episode','season','series','movie','collection']
     work_ids: list[Annotated[str,Field(min_length=1,max_length=120)]]=Field(default_factory=list,max_length=100)
@@ -135,7 +139,18 @@ def attach(router,public,automation,owner,manager):
 
     @router.get('/settings/roots')
     def roots():
-        return {'input_roots':[str(p) for p in automation.service.config.input_roots],'output_roots':[str(p) for p in automation.service.config.output_roots]}
+        return {'input_roots':[str(p) for p in automation.service.config.input_roots],'output_roots':[str(p) for p in automation.service.config.output_roots],'editable_roots':automation.service.media_roots()}
+
+    @router.put('/settings/roots')
+    def save_roots(body:MediaRoots):
+        with automation.lock:
+            automation.service.save_media_roots(body.roots)
+            automation.watcher.close()
+            automation.watcher.roots=automation.service.config.input_roots
+            automation.discovery.refresh_index()
+            automation.discovery.reconcile(origin='baseline',force=True)
+        automation.wake.set()
+        return roots()
 
     @router.get('/automation/status',response_model=StatusView)
     def status():

@@ -49,6 +49,7 @@ class Automation:
 
     def start(self,background=True):
         self.started_at=self.iso()
+        self.watcher.roots=self.service.config.input_roots
         with self.db.transaction(True) as c:
             config=setting(c,'automation')
             runtime=setting(c,'scheduler')

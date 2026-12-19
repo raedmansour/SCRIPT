@@ -483,7 +483,7 @@
   "Unknown": "غير معروف",
   "Unknown requests": "طلبات غير معروفة التكلفة",
   "Unlimited": "غير محدود",
-  "Unverified": "غير متحقق منه",
+  "Unverified": "غير مؤكد",
   "Usage & Cost": "الاستخدام والتكلفة",
   "Use at least 12 characters.": "استخدم 12 حرفًا على الأقل.",
   "Username": "اسم المستخدم",
@@ -796,5 +796,13 @@
   "automatic-admission": "القبول التلقائي",
   "scan-request": "طلب الفحص",
   "scan": "الفحص",
-  "mode": "الوضع"
+  "mode": "الوضع",
+  "AI consumption": "استهلاك الذكاء الاصطناعي",
+  "Authorize folder": "اعتماد المجلد",
+  "Local Path": "المسار المحلي",
+  "Source Path": "مسار المصدر",
+  "Authorize local folders in Settings before adding mappings.": "اعتمد المجلدات المحلية في الإعدادات قبل إضافة تعيين المسارات.",
+  "invalid_media_folder": "تعذر الوصول إلى المجلد أو أن المسار غير آمن. اختر مجلد وسائط محلي موجود.",
+  "trusted_library_root_required": "اعتمد المجلد المحلي أولاً في الإعدادات.",
+  "Unavailable": "غير متاح"
 }

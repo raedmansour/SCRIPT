@@ -8,6 +8,7 @@ import {Panel} from '../components/ui/Panel';
 import {Poster} from '../components/media/Poster';
 import {SearchInput} from '../components/ui/Input';
 import {Select} from '../components/ui/Select';
+import {useIncremental} from '../hooks/useIncremental';
 import {useRemote} from '../hooks/useRemote';
 import {backend} from '../services/backend.service';
 import type {Work,Scope,Item,MediaFile} from '../types/backend';
@@ -33,9 +34,19 @@ export function Dashboard(){
   const jobs=useRemote(()=>backend.jobs(),'dash-jobs',8000);
   const history=useRemote(()=>backend.history(),'dash-history',15000);
   const usage=useRemote(()=>backend.usage('month'),'dash-usage',30000);
+  const daily=useRemote(()=>backend.usage('day'),'dash-day',30000);
+  const settings=useRemote(backend.settings,'dash-settings');
+  const integrations=useRemote(backend.integrations,'dash-integrations',30000);
   const action=useAction(overview.refresh);
   const o=overview.data;
-  const actual=usage.data?.usage.actual_billing;
+  const currency=settings.data?.budget.currency||'USD';
+  const amount=(v:NonNullable<typeof usage.data>['usage'])=>!v.requests?0:v.actual_billing&&!v.unknown_actual_billing_requests&&v.actual_billing.currency===currency?Number(v.actual_billing.amount):v.known_calculated_cost&&!v.unknown_calculated_requests&&v.known_calculated_cost.currency===currency?Number(v.known_calculated_cost.amount):null;
+  const format=(v:number|null)=>v===null?t('Unknown'):new Intl.NumberFormat('en',{style:'currency',currency,minimumFractionDigits:2,maximumFractionDigits:6}).format(v);
+  const cost=(u:typeof usage.data)=>format(u?amount(u.usage):null);
+  const monthly=usage.data?.usage;
+  const providers=new Map<string,number|null>();
+  for(const row of usage.data?.provider_breakdown||[]){const value=amount(row.usage),prior=providers.get(row.provider_id);providers.set(row.provider_id,value===null||prior===null?null:(prior??0)+value)}
+  const total=[...providers.values()].reduce<number>((sum,value)=>sum+(value??0),0);
   return <div className="dashboard">
     <PageHeader title={t('Dashboard')} icon={LayoutDashboard} action={<Button variant="primary" busy={action.busy} onClick={()=>action.run(backend.refreshLibrary,'Library refreshed','Refreshing library...')}><RefreshCw size={18}/>{t('Refresh library')}</Button>}/>
     <Notice error={overview.error} loading={!o}/>
@@ -53,20 +64,23 @@ export function Dashboard(){
         <div className="coverage-number">{o.total?Math.round(o.enhanced/o.total*100):0}<span>%</span></div>
         <p>{t('{done} / {total} refined',{done:o.enhanced,total:o.total})}</p>
         <Progress value={o.total?100*o.enhanced/o.total:0}/>
-        <div className="coverage-legend">{[['Missing',o.missing,'missing'],['Media inaccessible',o.inaccessible,'remaining'],['No media file',o.no_media,'remaining']].map(([label,count,style])=><span key={label}><i className={'legend-dot '+style}/>{t(String(label))}<b>{count}</b></span>)}</div>
+        <div className="coverage-legend">{[['Missing',o.missing,'missing'],['Unavailable',o.inaccessible,'remaining'],['No media file',o.no_media,'remaining']].map(([label,count,style])=><span key={label}><i className={'legend-dot '+style}/>{t(String(label))}<b>{count}</b></span>)}</div>
       </div>}</Panel>
       <Panel title={t('Processing queue')} icon={ListOrdered} action={<Link to="/queue">{t('View queue')}</Link>}><JobList jobs={jobs.data?.filter(j=>!['completed','cancelled'].includes(j.state)).slice(0,3)} error={jobs.error} compact/></Panel>
-      <Panel title={t('Recent activity')} icon={History}><JobList jobs={history.data?.slice(0,3)} error={history.error} compact/></Panel>
-      {actual&&<Panel title={t('Actual spending this month')} icon={Wallet}><div className="form-body"><strong className="stat-number"><bdi>{actual.amount} {actual.currency}</bdi></strong>{!!usage.data?.usage.unknown_actual_billing_requests&&<p className="muted">{t('Partial billing')}</p>}</div></Panel>}
+      <Panel title={t('Recent activity')} icon={History} action={<Link to="/history">{t('History')}</Link>}><JobList jobs={history.data?.slice(0,3)} error={history.error} compact/></Panel>
+      <Panel title={t('Integrations')} action={<Link to="/integrations">{t('Manage')}</Link>}>{integrations.data?.map(i=><div className="integration-mini" key={i.kind}><strong>{i.kind[0].toUpperCase()+i.kind.slice(1)}</strong><Status kind={i.enabled&&i.status==='synchronized'?'completed':'neutral'} label={i.status}/></div>)}</Panel>
     </div>
+    <Panel title={t('AI consumption')} icon={Wallet} action={<Link to="/engine">{t('AI Engine')}</Link>}><div className="usage-body"><Notice error={usage.error||daily.error||settings.error}/><div className="usage-metrics">{[['Today',cost(daily.data)],['This month',cost(usage.data)],['Input tokens',monthly?.provider_tokens.input??(monthly?.requests===0?0:t('Unknown'))],['Output tokens',monthly?.provider_tokens.output??(monthly?.requests===0?0:t('Unknown'))]].map(([label,value])=><div key={label}><span>{t(String(label))}</span><strong><bdi>{value}</bdi></strong></div>)}</div>
+    {[...providers].map(([provider,value])=><div className="usage-provider" key={provider}><bdi>{provider}</bdi><Progress value={value!==null&&total?100*value/total:0}/><bdi>{format(value)}</bdi></div>)}<div className="usage-budget"><span>{t('Monthly limit')}</span><strong><bdi>{settings.data?settings.data.budget.monthly===null?t('Unlimited'):settings.data.budget.monthly+' '+settings.data.budget.currency:t('Unknown')}</bdi></strong></div></div></Panel>
+
   </div>
 }
 export function Library({kind}:{kind:'series'|'movies'}){
   const {t}=useI18n();
-  const [offset,setOffset]=useState(0),[query,setQuery]=useState(''),[sort,setSort]=useState('library'),[filter,setFilter]=useState('all'),[view,setView]=useState('Grid'),[size,setSize]=useState('Medium');
-  const data=useRemote(()=>backend.works(kind,offset,query,sort,filter),[kind,offset,query,sort,filter].join('|'));
+  const [query,setQuery]=useState(''),[sort,setSort]=useState('library'),[filter,setFilter]=useState('all'),[view,setView]=useState('Grid'),[size,setSize]=useState('Medium');
+  const data=useIncremental(offset=>backend.works(kind,offset,query,sort,filter),[kind,query,sort,filter].join('|'));
   const action=useAction(data.refresh);
-  const change=(fn:(s:string)=>void)=>(v:string)=>{fn(v);setOffset(0)};
+  const change=(fn:(s:string)=>void)=>(v:string)=>{fn(v)};
   return <>
     <PageHeader title={t(kind==='series'?'TV Shows':'Movies')} icon={kind==='series'?Tv:Clapperboard} action={<Button busy={action.busy} onClick={()=>action.run(backend.refreshLibrary,'Library refreshed','Refreshing library...')}><RefreshCw size={17}/>{t('Refresh library')}</Button>}/>
     <div className="library-toolbar">
@@ -78,13 +92,13 @@ export function Library({kind}:{kind:'series'|'movies'}){
     </div>
     <Notice error={data.error} loading={!data.data}/>{data.data?.length===0&&<p>{t('No matching titles')}</p>}
     <div className={view==='Grid'?'media-grid '+size.toLowerCase():'media-list'}>{data.data?.map(w=><Link className="media-card live-media-card" key={w.id} to={'/'+kind+'/'+encodeURIComponent(w.id)}>
-      <div className="poster-wrap"><Poster media={poster(w,kind)}/></div>
+      <div className="poster-wrap"><Poster media={poster(w,kind)}/>{w.metadata.network&&<span className="poster-network">{w.metadata.network}</span>}</div>
       <div className="media-info"><h3><bdi>{w.metadata.title||w.id}</bdi></h3>
-        <div className="media-meta"><span>{w.metadata.year||''}</span>{w.summary&&<span className="media-count" dir="ltr" aria-label={t('{done} / {total} refined',{done:w.summary.enhanced,total:w.summary.total})}>{w.summary.enhanced}/{w.summary.total}</span>}</div>
-        {w.summary&&<Progress value={w.summary.total?100*w.summary.enhanced/w.summary.total:0}/>}
+        <div className="media-meta"><span>{w.metadata.year||''}</span>{w.summary&&<span className="media-count" dir="ltr" aria-label={t('{done} / {total} refined',{done:w.summary.enhanced,total:(w.summary.total-(w.summary.no_media||0))})}>{w.summary.enhanced}/{(w.summary.total-(w.summary.no_media||0))}</span>}</div>
+        {w.summary&&<Progress value={(w.summary.total-(w.summary.no_media||0))?100*w.summary.enhanced/(w.summary.total-(w.summary.no_media||0)):0}/>}
       </div>
     </Link>)}</div>
-    <div className="heading-actions"><Button disabled={!offset} onClick={()=>setOffset(x=>x-50)}>{t('Previous')}</Button><span>{data.data?.length?offset+1:0}–{offset+(data.data?.length||0)}</span><Button disabled={(data.data?.length||0)<50} onClick={()=>setOffset(x=>x+50)}>{t('Next')}</Button></div>
+    <div ref={data.sentinel} />
   </>
 }
 const inaccessible=['media-unavailable','unsafe-media-path','path-mapping-required','trusted-library-root-required'];
@@ -105,17 +119,17 @@ function episodeCode(item:Item){
 }
 function SourceStatus({item,lang}:{item:Item;lang:'ar'|'en'}){
   const reported=item.bazarr?.subtitles.some(s=>s.code2===lang||s.code3===(lang==='ar'?'ara':'eng'));
-  if(!item.files.length)return <Status kind="neutral" label={reported?'Bazarr reported · unverified':'Not downloaded'}/>;
-  if(['catalog-stale','stabilizing'].includes(item.state))return <Status kind="neutral" label="Local access unverified"/>;
+  if(!item.files.length)return <Status kind="neutral" label={reported?'Bazarr reported · unverified':'Unavailable'}/>;
+  if(item.state==='stabilizing')return <Status kind="neutral" label="Unverified"/>;
   if(item.files.length>1)return <Status kind="neutral" label="ambiguous"/>;
   const file=item.files[0];
-  if(inaccessible.includes(file.state))return <Status kind="missing" label={reported?'Bazarr reported · unverified':'Media inaccessible'}/>;
+  if(inaccessible.includes(file.state))return <Status kind="missing" label={reported?'Bazarr reported · unverified':'Unavailable'}/>;
   const source=file.subtitles.some(s=>s.language===lang&&s.valid&&!s.forced&&!s.enhanced);
   return <Status kind={source?'completed':'missing'} label={source?'SRT':reported?'Bazarr reported · unverified':'Missing'}/>;
 }
 function OutputStatus({item}:{item:Item}){
-  if(!item.files.length)return <Status kind="neutral" label="Not downloaded"/>;
-  if(inaccessible.includes(item.state))return <Status kind="missing" label="Media inaccessible"/>;
+  if(!item.files.length)return <Status kind="neutral" label="Unavailable"/>;
+  if(inaccessible.includes(item.state))return <Status kind="missing" label="Unavailable"/>;
   if(item.state==='already-enhanced')return <Status kind="completed"/>;
   const job=item.files.length===1?item.files[0].job_state:null;
   if(job==='failed')return <Status kind="failed"/>;
@@ -138,7 +152,7 @@ function TitleDetails({id,kind}:{id:string;kind:'series'|'movies'}){
   const refresh=()=>{data.refresh();work.refresh();seasons.refresh()};
   const action=useAction(refresh);
   const w=work.data,summary=w?.summary,title=w?.metadata.title||id;
-  const percent=summary?.total?Math.round(100*summary.enhanced/summary.total):0;
+  const percent=summary&&summary.total-(summary.no_media||0)>0?Math.round(100*summary.enhanced/(summary.total-(summary.no_media||0))):0;
   const selected=detail&&data.data?.find(i=>i.id===detail);
   const seasonLabel=(n:number)=>n===0?t('Specials'):t('Season {number}',{number:n});
   return <>
@@ -149,14 +163,14 @@ function TitleDetails({id,kind}:{id:string;kind:'series'|'movies'}){
       <div className="detail-copy">
         <span className="eyebrow">{t(kind==='series'?'TV SERIES':'FEATURE FILM')}</span><h1><bdi>{title}</bdi></h1>
         <div className="detail-meta">{w.metadata.year&&<span>{w.metadata.year}</span>}{(w.metadata.network||w.metadata.studio)&&<span>{w.metadata.network||w.metadata.studio}</span>}{kind==='series'&&ordered&&<span>{t('{count} seasons',{count:ordered.filter(s=>s.season!==0).length})}</span>}</div>
-        {summary&&<><div className="detail-stats"><div><strong>{summary.media_files??'—'}</strong><span>{t('Media files')}</span></div><div><strong>{summary.enhanced}</strong><span>{t('Refined')}</span></div><div><strong>{summary.total-summary.enhanced}</strong><span>{t('Remaining')}</span></div></div>
+        {summary&&<><div className="detail-stats"><div><strong>{summary.media_files??'—'}</strong><span>{t('Media files')}</span></div><div><strong>{summary.enhanced}</strong><span>{t('Refined')}</span></div><div><strong>{summary.total-(summary.no_media||0)-summary.enhanced}</strong><span>{t('Remaining')}</span></div></div>
           <div className="detail-coverage"><Progress value={percent}/><span>{t('{percent}% refined',{percent})}</span></div></>}
         <div className="heading-actions"><Button variant="primary" disabled={!summary?.ready} onClick={()=>setScope(emptyScope(kind==='series'?'series':'movie',[id]))}><Sparkles size={18}/>{t('Process remaining')}</Button><Button busy={action.busy} onClick={()=>action.run(()=>backend.refreshWork(id),'Synchronization completed')}><RefreshCw size={17}/>{t('Scan Subtitles')}</Button></div>
       </div>
     </section>}
     {kind==='series'&&<div className="season-tabs" aria-label={t('Seasons')}>{ordered?.map(s=><button aria-pressed={activeSeason===s.season} className={activeSeason===s.season?'selected':''} onClick={()=>{setSeason(s.season);setOffset(0)}} key={s.season}><strong>{seasonLabel(s.season)}</strong><small>{t('{count} episodes',{count:s.items})}</small></button>)}</div>}
     {w&&<div className="monitor-strip"><Eye size={20}/><div className="grow"><h3>{t(kind==='series'?'Monitor Series':'Monitor Movie')}</h3><p>{t('New eligible subtitles follow the global processing mode.')}</p></div><Switch checked={w.metadata.monitored!==false} disabled={action.busy||!w.available} onChange={enabled=>action.run(()=>backend.monitor(id,enabled))} label={t(kind==='series'?'Monitor Series':'Monitor Movie')}/></div>}
-    <Panel title={kind==='series'&&activeSeason!==undefined?seasonLabel(activeSeason):t('Subtitle files')} icon={Subtitles}>
+    <Panel title={kind==='series'&&activeSeason!==undefined?seasonLabel(activeSeason):t('Subtitle files')} icon={Subtitles} action={kind==='series'&&activeSeason!==undefined?<Button small disabled={!data.data?.some(i=>i.state==='ready')} onClick={()=>setScope({...emptyScope('season',[id]),season:activeSeason})}>{t('Process remaining')}</Button>:undefined}>
       <Notice error={data.error||seasons.error} loading={!data.data||(kind==='series'&&!seasons.data)}/>
       <div className="table-scroll"><table><thead><tr><th scope="col">{t(kind==='series'?'Episode':'Media')}</th><th scope="col">{t('Arabic subtitle')}</th><th scope="col">{t('English subtitle')}</th><th scope="col">{t('Generated subtitle')}</th><th scope="col" className="right">{t('Actions')}</th></tr></thead>
         <tbody>{data.data?.map(item=><tr key={item.id}><td><strong><bdi>{kind==='series'?episodeCode(item):title}</bdi></strong>{kind==='series'&&item.metadata.title&&item.metadata.title!=='TBA'&&<p><bdi>{item.metadata.title}</bdi></p>}</td><td><SourceStatus item={item} lang="ar"/></td><td><SourceStatus item={item} lang="en"/></td><td><OutputStatus item={item}/></td><td><div className="table-actions"><Button small onClick={()=>setDetail(item.id)}><FileText size={15}/>{t('Details')}</Button>{eligible.includes(item.state)&&<Button small disabled={['queued','preparing','processing'].includes(item.files[0]?.job_state||'')} onClick={()=>setScope({...emptyScope(kind==='series'?'episode':'movie',[],[item.id]),reprocess:item.state!=='ready'})}>{t(item.state==='ready'?'Process':'Reprocess')}</Button>}</div></td></tr>)}</tbody>

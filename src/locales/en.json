@@ -796,5 +796,13 @@
   "automatic-admission": "Automatic processing",
   "scan-request": "Scan request",
   "scan": "Scan",
-  "mode": "Processing mode"
+  "mode": "Processing mode",
+  "AI consumption": "AI consumption",
+  "Authorize folder": "Authorize folder",
+  "Local Path": "Local Path",
+  "Source Path": "Source Path",
+  "Authorize local folders in Settings before adding mappings.": "Authorize local folders in Settings before adding mappings.",
+  "invalid_media_folder": "Choose an existing accessible media folder.",
+  "trusted_library_root_required": "Authorize the local folder in Settings first.",
+  "Unavailable": "Unavailable"
 }

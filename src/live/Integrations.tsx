@@ -1,3 +1,4 @@
+import {MediaMappings} from './SettingsPage';
 import {useRef,useState} from 'react';
 import {Check,KeyRound,Link2,Plug,Radio,RefreshCw} from 'lucide-react';
 import {useI18n} from '../i18n';
@@ -53,5 +54,5 @@ export function Integrations(){
  const {t}=useI18n();const [editing,setEditing]=useState<string|null>(null),[syncs,setSyncs]=useState(0);const d=useRemote(backend.integrations,'integrations',syncs?3000:30000);
  const onSync=(active:boolean)=>setSyncs(v=>Math.max(0,v+(active?1:-1)));const items=services.map(name=>d.data?.find(i=>i.kind===name.toLowerCase())||empty(name.toLowerCase()));
  const item=items.find(i=>i.kind===editing);
- return <><PageHeader title={t('Integrations')} icon={Plug}/><Notice error={d.error} loading={!d.data}/>{d.data&&<div className="integrations-grid live-integrations">{items.map((i,index)=><IntegrationCard key={i.kind} item={i} name={services[index]} index={index} refresh={d.refresh} edit={()=>setEditing(i.kind)} onSync={onSync}/>)}</div>}{item&&<ConnectionEditor key={item.kind} item={item} name={services[items.indexOf(item)]} close={()=>setEditing(null)} refresh={d.refresh}/>}</>
+ return <><PageHeader title={t('Integrations')} icon={Plug}/><Notice error={d.error} loading={!d.data}/>{d.data&&<div className="integrations-grid live-integrations">{items.map((i,index)=><IntegrationCard key={i.kind} item={i} name={services[index]} index={index} refresh={d.refresh} edit={()=>setEditing(i.kind)} onSync={onSync}/>)}</div>}{d.data&&<MediaMappings/>}{item&&<ConnectionEditor key={item.kind} item={item} name={services[items.indexOf(item)]} close={()=>setEditing(null)} refresh={d.refresh}/>}</>
 }
