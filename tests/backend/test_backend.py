@@ -249,77 +249,53 @@ class BackendTests(TestCase):
         self.assertEqual(result['receipt']['cached_batches'],1)
         self.assertGreaterEqual(self.service.ledger.summary(job).retries,1)
 
-    def test_review_invalid_decision_retry_and_durable_recovery(self):
-        self.provider(); self.pair()
+    def test_retired_review_legacy_job_is_held_and_never_restarted(self):
+        self.provider();self.pair()
         prefs=self.service.settings()['preferences'];prefs.pop('mode');prefs.update(review=True,batch_size=2)
         self.service.preferences(prefs)
+        self.assertFalse(self.service.settings()['preferences']['review'])
         job=self.service.admit('scope',actor='owner',approved=True,allow_paid=True)[0]
-        fixture=FixtureHandler(); review_attempts=[]
-        def handler(request,cancel):
-            body=json.loads(request.body); payload=json.loads(body['messages'][1]['content'])
-            if 'required_target_ids' not in payload:return fixture(request,cancel)
-            review_attempts.append(body['messages'][0]['content'])
-            return chat_response(json.dumps({'cues':[{'id':i,'decision':'keep','text':''} for i in payload['required_target_ids']]}))
-        self.transport.handler=handler
-        result=self.process(job)
-        self.assertEqual(result['state'],'failed');self.assertEqual(result['progress']['stage'],'failed')
-        self.assertEqual(result['progress']['requests'],3);self.assertEqual(result['progress']['request_retries'],1)
-        self.assertEqual(len(review_attempts),2);self.assertIn('Previous response failed validation',review_attempts[1]);self.assertNotIn('Use translate only',review_attempts[0]);self.assertEqual(self.service.ledger.cache_stats()['entries'],1)
-        records=sorted(self.service.ledger.records(job),key=lambda r:r.reservation.timestamp);self.assertEqual([r.phase for r in records],['translation','review','review']);self.assertEqual(records[-1].response_detail,'Decision is not allowed for this processing phase.')
-        self.assertFalse(list(self.project.out.glob('*.srt')))
+        with self.service.db.transaction(True) as conn:
+            conn.execute("UPDATE jobs SET snapshot=json_set(snapshot,'$.options.review',json('true')) WHERE id=?",(job,))
         self.restart()
-        def corrected(request,cancel):
-            payload=json.loads(json.loads(request.body)['messages'][1]['content'])
-            if 'required_target_ids' not in payload:return fixture(request,cancel)
-            return chat_response(json.dumps({'cues':[{'id':i,'decision':'accept','text':''} for i in payload['required_target_ids']]}))
-        self.transport.handler=corrected
-        self.manager.action(job,'retry',actor='owner',approved=True)
-        result=self.process(job)
-        self.assertEqual(result['state'],'completed');self.assertEqual(result['receipt']['cached_batches'],1)
-        self.assertEqual(len(self.service.ledger.records(job)),8)
+        self.assertIsNone(self.manager.claim())
+        result=self.manager.get(job)
+        self.assertEqual(result['state'],'blocked-prerequisites')
+        self.assertEqual(result['error'],'legacy_pipeline_retired')
+        self.assertTrue(result['options']['review'])
+        with self.assertRaises(EngineError):
+            self.manager.action(job,'retry',actor='owner',approved=True)
+        self.assertEqual(len(self.transport.requests),0)
 
-    def test_deepseek_review_preservation_conflict_and_exact_echo_recovery(self):
+    def test_deepseek_translation_structural_retry_and_cache_recovery(self):
         self.service.put_provider('deepseek',{'kind':'deepseek','model':'deepseek-flash','enabled':True})
         self.service.credential('deepseek',self.secret)
         self.service.select('deepseek','deepseek-flash')
         self.pair()
-        prefs=self.service.settings()['preferences'];prefs.pop('mode');prefs.update(review=True,batch_size=2)
+        prefs=self.service.settings()['preferences'];prefs.pop('mode');prefs.update(batch_size=2)
         self.service.preferences(prefs)
         job=self.service.admit('scope',actor='owner',approved=True,allow_paid=True)[0]
         fixture=FixtureHandler()
-        def review_response(request,cancel,conflicting):
+        def invalid(request,cancel):
             body=json.loads(request.body)
             self.assertEqual(body['model'],'deepseek-flash')
-            self.assertEqual(body['response_format'],{'type':'json_object'})
             self.assertEqual(body['thinking'],{'type':'disabled'})
-            self.assertEqual(body['max_tokens'],1600)
             payload=json.loads(body['messages'][1]['content'])
-            if 'required_target_ids' not in payload:
-                return fixture(request,cancel)
-            self.assertIn('"decision":"accept","text":""',body['messages'][0]['content'])
-            rows=[{'id':t['id'],'decision':'accept','text':'حوار متعارض' if conflicting else t['review_candidate']} for t in payload['target_cues']]
-            return chat_response(json.dumps({'cues':rows},ensure_ascii=False),model='deepseek-flash')
-        self.transport.handler=lambda req,cancel:review_response(req,cancel,True)
+            self.assertNotIn('review_candidate',payload['target_cues'][0])
+            if payload['target_cues'][0]['id']=='1':return fixture(request,cancel)
+            return chat_response(json.dumps({'cues':[{'id':'unexpected','decision':'keep','text':''}]}),model='deepseek-flash')
+        self.transport.handler=invalid
         result=self.process(job)
         self.assertEqual(result['state'],'failed')
         self.assertEqual(result['progress']['request_retries'],1)
-        records=sorted(self.service.ledger.records(job),key=lambda r:r.reservation.timestamp)
-        self.assertEqual([r.phase for r in records],['translation','review','review'])
-        self.assertTrue(all('Review row 1, decision accept: different dialogue' in r.response_detail for r in records[1:]))
-        self.assertTrue(all('حوار متعارض' not in r.response_detail for r in records[1:]))
         self.assertEqual(self.service.ledger.cache_stats()['entries'],1)
-        self.assertFalse(list(self.project.out.glob('*.srt')))
+        self.assertTrue(all(r.phase=='translation' for r in self.service.ledger.records(job)))
         self.restart()
-        self.transport.handler=lambda req,cancel:review_response(req,cancel,False)
+        self.transport.handler=fixture
         self.manager.action(job,'retry',actor='owner',approved=True)
         result=self.process(job)
-        self.assertEqual(result['state'],'completed',result)
+        self.assertEqual(result['state'],'completed')
         self.assertEqual(result['receipt']['cached_batches'],1)
-        records=self.service.ledger.records(job)
-        self.assertEqual(len(records),8)
-        accepted_reviews=[r for r in records if r.phase=='review' and r.error is None]
-        self.assertEqual(len(accepted_reviews),3)
-        self.assertTrue(all(r.response_detail.startswith('Canonicalized ') for r in accepted_reviews))
 
     def test_job_api_historical_and_failed_retry_metadata(self):
         self.provider(); self.pair()
@@ -329,15 +305,15 @@ class BackendTests(TestCase):
         # Simulate usage persisted before phase diagnostics were introduced.
         with self.service.db.transaction(True) as conn:
             conn.execute("UPDATE usage SET record=json_remove(record,'$.phase','$.response_detail') WHERE job_id=?",(historical,))
+            conn.execute("UPDATE jobs SET snapshot=json_set(snapshot,'$.options.review',json('true')) WHERE id=?",(historical,))
         prefs=self.service.settings()['preferences'];prefs.pop('mode');prefs.update(review=True,batch_size=2)
         self.service.preferences(prefs)
         failed=self.service.admit('scope',actor='owner',approved=True,allow_paid=True,reprocess=True)[0]
         fixture=FixtureHandler()
         def invalid_review(request,cancel):
             payload=json.loads(json.loads(request.body)['messages'][1]['content'])
-            if 'required_target_ids' not in payload:
-                return fixture(request,cancel)
-            return chat_response(json.dumps({'cues':[{'id':i,'decision':'keep','text':''} for i in payload['required_target_ids']]}))
+            if payload['target_cues'][0]['id']=='1':return fixture(request,cancel)
+            return chat_response(json.dumps({'cues':[{'id':'unexpected','decision':'keep','text':''}]}))
         self.transport.handler=invalid_review
         self.assertEqual(self.process(failed)['state'],'failed')
         self.manager.close()
@@ -351,6 +327,7 @@ class BackendTests(TestCase):
                 jobs={j['id']:j for j in result.json()}
                 self.assertEqual(set(jobs),{historical,failed})
                 self.assertEqual(jobs[historical]['progress']['request_retries'],0)
+                self.assertTrue(jobs[historical]['options']['review'])
                 self.assertEqual(jobs[failed]['progress']['stage'],'failed')
                 self.assertEqual(jobs[failed]['progress']['request_retries'],1)
                 self.assertEqual(jobs[failed]['progress']['requests'],3)
@@ -371,6 +348,11 @@ class BackendTests(TestCase):
             self.assertEqual(result.json()['state'],'queued')
             self.assertEqual(result.json()['progress']['request_retries'],1)
             self.assertEqual(len(self.transport.requests),before)
+            prior_usage=call('GET','/usage').json()
+            self.assertEqual(call('DELETE','/history').status_code,200)
+            self.assertEqual(call('GET','/history').json(),[])
+            self.assertEqual(call('GET',f'/jobs/{historical}').json()['state'],'completed')
+            self.assertEqual(call('GET','/usage').json(),prior_usage)
 
     def test_uncertain_reservation_and_budget_concurrency(self):
         job = self.authorize()
@@ -603,7 +585,7 @@ class BackendTests(TestCase):
             self.assertEqual(saved.status_code,200,saved.text)
             self.assertEqual(saved.json()['active']['provider_id'],'fixture')
             self.assertEqual(saved.json()['preferences']['suffix'],'CHECK')
-            self.assertTrue(saved.json()['preferences']['review'])
+            self.assertFalse(saved.json()['preferences']['review'])
             self.assertNotIn('synthetic-engine-key',call('GET','/providers').text)
             engine.pop('provider');engine['activate']=False;engine['budget']['monthly']='13'
             self.assertEqual(call('PUT','/settings/engine',engine).status_code,200)

@@ -8,7 +8,8 @@ import secrets
 import time
 from script_engine.errors import EngineError
 from .db import encode, decode, now, setting
-from .service import fail
+from .service import fail, transition
+from .monitoring import preference, save_preference, season_key, item_state, file_monitored
 from .media_client import Client, endpoint, integration_transport, remote_path, safe_local, map_path
 from .media_subtitles import discover
 from .files import media_signature
@@ -25,11 +26,6 @@ def ident(value):
 
 def media_meta(row):
     return {k:row[k] for k in ('title','year','network','studio','monitored','tvdbId','tmdbId','imdbId','seriesType','seasonNumber','episodeNumber','absoluteEpisodeNumber','airDateUtc','quality','size','dateAdded','overview') if k in row and isinstance(row[k],(str,int,bool,type(None)))}
-
-
-def monitored(connection,work_id,metadata):
-    row=connection.execute('SELECT value FROM settings WHERE name=?',('monitor:'+work_id,)).fetchone()
-    return decode(row[0]) if row else metadata.get('monitored') is not False
 
 
 def work_summary(work):
@@ -410,6 +406,13 @@ class Catalog:
               LEFT JOIN eligible_links e ON e.file_id=f.id
               LEFT JOIN discovery_files d ON d.file_id=f.id
               WHERE f.available=1
+                AND NOT EXISTS (
+                  SELECT 1 FROM media_links l JOIN media_items i ON i.id=l.item_id AND i.available=1
+                  WHERE l.file_id=f.id AND (
+                    EXISTS (SELECT 1 FROM settings s WHERE s.name='monitor:'||i.work_id AND s.value='false')
+                    OR (i.season IS NOT NULL AND EXISTS (SELECT 1 FROM settings s WHERE s.name IN ('monitor:'||i.work_id||':season:'||i.season,'monitor:'||i.id) AND s.value='false'))
+                  )
+                )
             )
             SELECT w.id,w.service,w.available,w.metadata,count(m.id) AS total,
               count(m.id) AS media_files,
@@ -433,7 +436,7 @@ class Catalog:
             rows=[]
             for r in self.summaries(c):
                 if r['service']!=kind:continue
-                meta=decode(r['metadata']); meta['monitored']=monitored(c,r['id'],meta); summary={k:r[k] or 0 for k in ('total','media_files','ready','remaining','enhanced','missing','unavailable','inaccessible')}
+                meta=decode(r['metadata']); meta['monitored']=preference(c,r['id']); summary={k:r[k] or 0 for k in ('total','media_files','ready','remaining','enhanced','missing','unavailable','inaccessible')}
                 if query.casefold() not in str(meta.get('title','')).casefold():continue
                 if status=='completed' and not (summary['total'] and summary['enhanced']==summary['total']):continue
                 if status=='incomplete' and (not summary['total'] or summary['enhanced']==summary['total']):continue
@@ -474,20 +477,45 @@ class Catalog:
             row=next(iter(self.summaries(c,id)),None)
             if not row:
                 fail('not_found')
-            meta=decode(row['metadata']); meta['monitored']=monitored(c,id,meta)
+            meta=decode(row['metadata']); meta['monitored']=preference(c,id)
             summary={k:row[k] or 0 for k in ('total','media_files','ready','remaining','enhanced','missing','unavailable','inaccessible')}
             return {'id':row['id'],'available':bool(row['available']),'metadata':meta,'summary':summary}
+
+    @staticmethod
+    def hold_unmonitored(connection):
+        for job in connection.execute("SELECT id,snapshot FROM jobs WHERE state='queued' AND json_extract(authorization,'$.mode')='automatic'").fetchall():
+            file_id=decode(job['snapshot'])['pair'].get('catalog_file_id')
+            if file_id and not file_monitored(connection,file_id):
+                transition(connection,job['id'],'awaiting-authorization','unmonitored')
 
     def monitor(self,id,enabled):
         with self.db.transaction(True) as c:
             if not c.execute('SELECT 1 FROM media_works WHERE id=? AND available=1',(id,)).fetchone():
                 fail('not_found')
-            c.execute('INSERT INTO settings(name,value) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value',('monitor:'+id,encode(enabled)))
+            save_preference(c,id,enabled)
+            if not enabled:self.hold_unmonitored(c)
+        return {'monitored':enabled}
+
+    def monitor_season(self,work,season,enabled):
+        with self.db.transaction(True) as c:
+            if not c.execute('SELECT 1 FROM media_items WHERE work_id=? AND season=? AND available=1',(work,season)).fetchone():
+                fail('not_found')
+            save_preference(c,season_key(work,season),enabled)
+            if not enabled:self.hold_unmonitored(c)
+        return {'monitored':enabled}
+
+    def monitor_item(self,id,enabled):
+        with self.db.transaction(True) as c:
+            row=c.execute('SELECT work_id,season FROM media_items WHERE id=? AND available=1',(id,)).fetchone()
+            if not row:
+                fail('not_found')
+            save_preference(c,id if row['season'] is not None else row['work_id'],enabled)
+            if not enabled:self.hold_unmonitored(c)
         return {'monitored':enabled}
 
     def seasons(self,work):
         with self.db.transaction() as c:
-            return [dict(r) for r in c.execute("""
+            return [dict(r) | {'monitored':preference(c,season_key(work,r['season'])),'effective_monitored':preference(c,work) and preference(c,season_key(work,r['season']))} for r in c.execute("""
                 SELECT i.season,count(*) AS items,
                     sum(CASE WHEN f.file_count=1 AND f.state='ready' AND f.pending=0
                         AND g.enabled=1 AND g.status='synchronized' AND g.last_success IS NOT NULL THEN 1 ELSE 0 END) AS ready
@@ -515,7 +543,7 @@ class Catalog:
             if include_job and file['pair']:
                 job=c.execute('SELECT state FROM jobs WHERE pair_id=? ORDER BY created DESC,id DESC LIMIT 1',(file['pair']['id'],)).fetchone()
                 file['job_state']=job['state'] if job else None
-        return {'id':row['id'],'work_id':row['work_id'],'season':row['season'],'metadata':decode(row['metadata']),'state':state,'files':files,'bazarr':decode(bazarr[0]) if bazarr else None}
+        return {'id':row['id'],'work_id':row['work_id'],'season':row['season'],'metadata':decode(row['metadata']),'state':state,'files':files,'bazarr':decode(bazarr[0]) if bazarr else None} | item_state(c,row['work_id'],row['season'],row['id'])
 
     def items(self,work,season,offset,limit):
         with self.db.transaction() as c:

@@ -282,6 +282,12 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
         manager.wake.set()
         return service.settings()
 
+    @protected.put('/settings/manual-authorization')
+    def manual_authorization(body:dict[str,bool]):
+        if set(body)!={'enabled'}:
+            fail('configuration')
+        return service.authorize_manual(body['enabled'])
+
     @protected.put('/processing-mode')
     def mode(body: Mode):
         return automation.mode(body.mode,body.allow_paid,body.acknowledge_unlimited)
@@ -358,8 +364,8 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
         return {'job_ids':ids}
 
     @protected.get('/jobs',response_model=list[JobView])
-    def list_jobs(request: Request,offset: Offset=0,limit: Limit=50):
-        items=[JobView.model_validate(item).model_dump(mode='json') for item in manager.list(offset,limit)]
+    def list_jobs(request: Request,offset: Offset=0,limit: Limit=50,queue:bool=False):
+        items=[JobView.model_validate(item).model_dump(mode='json') for item in manager.list(offset,limit,queue=queue)]
         tag='"'+sha256(encode(items).encode('utf8')).hexdigest()+'"'
         if request.headers.get('if-none-match')==tag:
             return Response(status_code=304,headers={'ETag':tag})
@@ -385,6 +391,11 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
     @protected.get('/history',response_model=list[JobView])
     def history(offset: Offset=0,limit: Limit=50):
         return manager.list(offset,limit,history=True)
+
+    @protected.delete('/history')
+    def clear_history():
+        manager.clear_history()
+        return {'cleared':True}
 
     @protected.get('/usage',response_model=UsageView)
     def usage(period: Literal['all','day','month']='all',job_id: str | None=None):

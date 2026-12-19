@@ -450,8 +450,10 @@ class Automation:
             valid=policy_valid(c)
             pending=c.execute('SELECT count(*) FROM discovery_files WHERE pending_signature IS NOT NULL').fetchone()[0]
             notifications=c.execute('SELECT count(*) FROM media_notifications WHERE done_at IS NULL').fetchone()[0]
+            active=c.execute("SELECT count(*) FROM jobs WHERE state IN ('preparing','processing')").fetchone()[0]
+            waiting=c.execute("SELECT count(*) FROM jobs WHERE state IN ('queued','paused','interrupted','awaiting-authorization','blocked-budget','blocked-prerequisites')").fetchone()[0]
         return {'scheduler':runtime,'watcher':self.watcher.status,'settings':self.configuration(),
-                'mode':mode,'automatic_policy_valid':valid,
+                'mode':mode,'automatic_policy_valid':valid,'queue_active':active,'queue_waiting':waiting,
                 'stabilizing_files':pending,'pending_notifications':notifications,
                 'metrics':{**self.buffer.stats(),**self.discovery.metrics}}
 

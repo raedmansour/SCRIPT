@@ -19,13 +19,13 @@ from script_engine.contracts import EngineOptions, ScopeKind, TimingStrategy
 from script_engine.storage import fingerprint, output_name
 from script_engine.subtitles import read_srt
 from script_engine.alignment import analyze, PairEvidence
-from script_engine.pipeline import prepare, batches, estimate_input
+from script_engine.pipeline import PROMPT_VERSION, prepare, batches, estimate_input, translation_dispatch_request
 from script_engine.accounting import Tokens
 from .db import Database, decode, encode, now, setting, save_setting
 from .files import checked_path, file_hash, verify_pair, publication_unresolved
 from .ledger import DurableLedger, budget, pricing
 from .security import Vault, Sessions, validate_endpoint, guarded_transport
-from .automation_policy import execution_options, current_price, policy_valid
+from .automation_policy import execution_options, current_price, policy_valid, manual_policy_valid
 
 
 def fail(code=ErrorCode.CONFIGURATION):
@@ -52,7 +52,7 @@ def plan_estimates(arabic,english,options,acknowledge_unmatched=False):
     ar,en=read_srt(arabic),read_srt(english)
     plan=prepare(ar,en,analyze(ar,en,PairEvidence(True)),options,acknowledge_unmatched=acknowledge_unmatched)
     work=batches(plan,options)
-    return [Tokens(input=estimate_input(batch.request),output=batch.request.max_output_tokens) for batch in work]
+    return [Tokens(input=max(estimate_input(batch.request),estimate_input(translation_dispatch_request(batch.request))),output=batch.request.max_output_tokens) for batch in work]
 
 
 class Service:
@@ -122,16 +122,22 @@ class Service:
 
     def settings(self):
         with self.db.transaction() as connection:
-            return {name: setting(connection, name) for name in ('preferences','budget','active','automatic')}
+            return {name: setting(connection, name) for name in ('preferences','budget','active','automatic')} | {'manual_processing_authorized': manual_policy_valid(connection)}
 
     def preferences(self, data, *, connection=None):
-        EngineOptions(timing=TimingStrategy(data['timing']), suffix=data['suffix'], review=data['review'], max_requests=data['max_requests'],batch_size=data['batch_size'],context_cues=data['context_cues'])
+        EngineOptions(timing=TimingStrategy(data['timing']), suffix=data['suffix'], review=False, max_requests=data['max_requests'],batch_size=data['batch_size'],context_cues=data['context_cues'])
         if not 1 <= data['concurrency'] <= 4:
             fail()
         with (self.db.transaction(True) if connection is None else nullcontext(connection)) as connection:
             old = setting(connection, 'preferences')
-            save_setting(connection, 'preferences', {**data, 'mode': old['mode']})
+            save_setting(connection, 'preferences', {**data, 'review':False, 'mode': old['mode']})
             connection.execute('INSERT OR IGNORE INTO output_suffixes VALUES (?)',(data['suffix'].lower(),))
+
+    def authorize_manual(self, enabled):
+        with self.db.transaction(True) as connection:
+            policy=self.automatic_configuration(connection,True,False) if enabled else None
+            save_setting(connection,'manual_processing_authorization',policy)
+        return self.settings()
 
     def mode(self, mode, allow_paid=False, acknowledge_unlimited=False, *, expected_revision=None):
         if mode not in ('manual','automatic'):
@@ -453,7 +459,7 @@ class Service:
             result=self.admit_transaction(connection,scope_id,actor=actor,approved=approved,allow_paid=allow_paid,reprocess=reprocess,acknowledge_unmatched=acknowledge_unmatched,automatic=automatic)
         return [item['job_id'] for item in result['accepted']]
 
-    def admit_transaction(self,connection,scope_id,*,actor,approved,allow_paid=False,reprocess=False,acknowledge_unmatched=False,automatic=False,partial=False):
+    def admit_transaction(self,connection,scope_id,*,actor,approved,allow_paid=False,reprocess=False,acknowledge_unmatched=False,automatic=False,partial=False,direct=False):
         if not approved or not self.config.inference_enabled:
             fail(ErrorCode.UNAUTHORIZED)
         scope = connection.execute('SELECT * FROM scopes WHERE id=?',(scope_id,)).fetchone()
@@ -462,7 +468,9 @@ class Service:
         if not scope or not active:
             fail('missing_prerequisites')
         provider = replace(self.get_provider(connection,active['provider_id'],enabled=True),model=active['model'])
-        if provider.metered and not allow_paid:
+        if direct and provider.metered and not manual_policy_valid(connection):
+            fail('manual_authorization_required')
+        if provider.metered and not allow_paid and not direct:
             fail(ErrorCode.UNAUTHORIZED)
         if provider.kind not in (ProviderKind.OLLAMA,ProviderKind.CUSTOM) and not provider.credential_ref:
             fail('missing_prerequisites')
@@ -503,18 +511,18 @@ class Service:
                 if partial:
                     options=EngineOptions(**{**execution_options(prefs),'timing':TimingStrategy(prefs['timing'])})
                     estimates=plan_estimates(Path(pair['arabic']),Path(pair['english']),options,acknowledge_unmatched)
-                    if len(estimates)*(2 if options.review else 1)>options.max_requests:
+                    if len(estimates)>options.max_requests:
                         fail(ErrorCode.REQUEST_LIMIT)
                     limits=budget(current_budget)
                     if estimates and provider.metered and (limits.job is not None or limits.monthly is not None):
-                        # Admission dry-run uses the first request estimate. No
-                        # spending is committed until the real batch reservation.
+                        # Admission checks the full planned translation estimate.
+                        # Actual spending is reserved per dispatched batch.
                         ledger=self.ledger.load(connection,'WHERE timestamp>=?',(now()[:7],))
-                        ledger.reserve(job_id,provider.id,provider.model,estimates[0],pricing(price),limits,metered=True)
+                        ledger.reserve(job_id,provider.id,provider.model,Tokens(sum(b.input for b in estimates),sum(b.output for b in estimates)),pricing(price),limits,metered=True)
                 recovery=setting(connection,'automation')
-                snapshot = {'provider':asdict(provider),'pair':pair,'scope':scope_data,'options':execution_options(prefs),'budget':current_budget,'pricing':price,'reprocess':reprocess,
+                snapshot = {'provider':asdict(provider),'pair':pair,'scope':scope_data,'options':execution_options(prefs),'budget':current_budget,'pricing':price,'reprocess':reprocess,'prompt_version':PROMPT_VERSION,'direct':direct,
                             'recovery':{key:recovery[key] for key in ('retry_minutes','max_retries')}}
-                auth = {'actor':actor,'authorized_at':now(),'mode':'automatic' if automatic else 'manual','trigger':'new-eligible' if automatic else 'manual','approved':True,'allow_paid':allow_paid,
+                auth = {'actor':actor,'authorized_at':now(),'mode':'automatic' if automatic else 'manual','trigger':'new-eligible' if automatic else 'manual','approved':True,'allow_paid':allow_paid or direct,
                         'allow_reprocess':reprocess,'acknowledge_unmatched':acknowledge_unmatched,'allow_uncertain_retries':False,'provider_id':provider.id,'model':provider.model}
                 if automatic:
                     auth.update(policy_enabled_at=auto['enabled_at'],eligibility_at=item['eligible_at'])
@@ -549,12 +557,12 @@ class Service:
             row = connection.execute('SELECT value FROM pricing WHERE provider_id=? AND model=?',(active['provider_id'],active['model'])).fetchone()
             price = pricing(decode(row[0])) if row else None
             pairs = [(id,decode(connection.execute('SELECT data FROM pairs WHERE id=?',(id,)).fetchone()[0])) for id in pair_ids[offset:offset+limit]]
-        options = EngineOptions(suffix=prefs['suffix'], timing=TimingStrategy(prefs['timing']), review=prefs['review'], max_requests=prefs['max_requests'],batch_size=prefs['batch_size'],context_cues=prefs['context_cues'])
+        options = EngineOptions(suffix=prefs['suffix'], timing=TimingStrategy(prefs['timing']), review=False, max_requests=prefs['max_requests'],batch_size=prefs['batch_size'],context_cues=prefs['context_cues'])
         result = []
         for id,pair in pairs:
             a,e,_ = verify_pair(self.config,pair)
             work=plan_estimates(a,e,options,acknowledge_unmatched)
             estimated=Tokens(sum(b.input for b in work),sum(b.output for b in work))
             cost = price.reserve_estimate(estimated) if price else None
-            result.append({'pair_id':id,'translation_requests':len(work),'estimated_tokens':asdict(estimated),'estimated_cost':asdict(cost) if cost else None,'review_additional_requests':len(work) if options.review else 0})
+            result.append({'pair_id':id,'translation_requests':len(work),'estimated_tokens':asdict(estimated),'estimated_cost':asdict(cost) if cost else None,'review_additional_requests':0})
         return {'provider':active,'items':result,'total':len(pair_ids),'excludes_review_cost_and_retries':True}

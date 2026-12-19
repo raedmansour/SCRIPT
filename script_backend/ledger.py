@@ -64,7 +64,7 @@ class DurableLedger:
 
     def reserve_for_batch(self, batch_key, job_id, provider_id, model, estimated_tokens, price, limits, *, metered):
         with self.db.transaction(True) as connection:
-            job = connection.execute('SELECT state,command,authorization FROM jobs WHERE id=?',(job_id,)).fetchone()
+            job = connection.execute('SELECT id,state,command,authorization,snapshot FROM jobs WHERE id=?',(job_id,)).fetchone()
             if not job or job['state']!='processing' or not is_dispatchable(connection,job):
                 raise EngineError(ErrorCode.CANCELLED,'Job is no longer dispatchable.')
             self.check_cooldown(connection,provider_id)
@@ -73,8 +73,8 @@ class DurableLedger:
                 raise EngineError(ErrorCode.OUTPUT,'Private batch storage limit reached.')
             ledger = self.load(connection, 'WHERE job_id=? OR timestamp>=?', (job_id, now()[:7]))
             current = budget(setting(connection, 'budget'))
-            if current.monthly is not None:
-                ledger.reserve(job_id, provider_id, model, estimated_tokens, price, BudgetLimits(current.currency, None, current.monthly), metered=metered)
+            if current.monthly is not None or current.job is not None:
+                ledger.reserve(job_id, provider_id, model, estimated_tokens, price, current, metered=metered)
                 ledger = self.load(connection, 'WHERE job_id=? OR timestamp>=?', (job_id, now()[:7]))
             result = ledger.reserve(job_id, provider_id, model, estimated_tokens, price, limits, metered=metered)
             connection.execute('INSERT INTO usage(id,job_id,timestamp,reservation,batch_key) VALUES (?,?,?,?,?)',
@@ -90,7 +90,7 @@ class DurableLedger:
 
     def confirm_dispatch(self,reservation):
         with self.db.transaction(True) as connection:
-            job=connection.execute('SELECT state,command,authorization FROM jobs WHERE id=?',(reservation.job_id,)).fetchone()
+            job=connection.execute('SELECT id,state,command,authorization,snapshot FROM jobs WHERE id=?',(reservation.job_id,)).fetchone()
             if not job or job['state']!='processing' or not is_dispatchable(connection,job):
                 raise EngineError(ErrorCode.CANCELLED,'Job is no longer dispatchable.')
             self.check_cooldown(connection,reservation.provider_id)

@@ -132,6 +132,11 @@ MIGRATIONS = (
     """
     CREATE TABLE provider_checks (provider_id TEXT PRIMARY KEY REFERENCES providers(id), configuration TEXT NOT NULL, checked_at TEXT NOT NULL, evidence TEXT, error TEXT);
     """,
+    """
+    UPDATE settings SET value=json_set(value,'$.review',json('false')) WHERE name='preferences';
+    INSERT INTO settings VALUES ('manual_processing_authorization','null');
+    ALTER TABLE jobs ADD COLUMN history_hidden INTEGER NOT NULL DEFAULT 0;
+    """,
 )
 
 

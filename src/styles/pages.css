@@ -951,3 +951,35 @@ html[dir=rtl] .live-detail-hero{background-image:linear-gradient(270deg,var(--ca
 .history-entry>summary{cursor:pointer;list-style:none}.history-entry>summary::-webkit-details-marker{display:none}
 .history-entry>summary::after{content:'v';color:var(--muted)}
 @media(min-width:900px){.dashboard-grid{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}.dashboard-grid>.panel:first-child{grid-column:2;grid-row:1}.dashboard-grid>.panel:nth-child(2){grid-column:1;grid-row:1}}
+/* Stage 06.02 live activity and monitoring controls */
+.job-entry { border-bottom: 1px solid var(--border); }
+.job-entry:last-child { border-bottom: 0; }
+.job-entry .job-row { border-bottom: 0; }
+.job-main { min-width: 0; }
+.job-main h3, .job-main p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job-main .job-progress { display:flex; align-items:center; gap:10px; margin-top:12px; }
+.job-progress .progress { flex:1; }
+.queue-controls { display:flex; align-items:center; gap:5px; flex-wrap:wrap; }
+.job-details { border-top:1px solid var(--border); overflow-wrap:anywhere; }
+.history-entry button[aria-expanded=true] .history-chevron { transform:rotate(180deg); }
+.history-row .grow { min-width:0; }
+.history-row .grow h3,.history-row .grow p { overflow-wrap:anywhere; }
+.event-icon.cancelled { background:var(--panel-hover); color:var(--muted); }
+.season-tabs .season-monitor-card { display:flex; position:relative; align-items:center; border:1px solid var(--border); border-radius:8px; background:var(--panel); }
+.season-tabs .season-monitor-card.selected { border-color:var(--accent); background:var(--panel-hover); }
+.season-tabs .season-monitor-card > button:first-child { border:0; background:transparent; padding-inline-end:36px; }
+.monitor-bookmark, .season-tabs .monitor-bookmark { display:inline-flex; align-items:center; justify-content:center; border:0; background:transparent; padding:5px; min-width:29px; color:var(--muted); cursor:pointer; }
+.season-tabs .monitor-bookmark { position:absolute; inset-inline-end:5px; padding:5px; }
+.monitor-bookmark.monitored { color:var(--accent); }
+.monitor-bookmark:disabled { opacity:.5; cursor:default; }
+.episode-heading { display:flex; align-items:center; gap:6px; }
+@media(max-width:700px) { .queue-controls { max-width:100%; } .job-entry .job-row { flex-wrap:wrap; } .job-main { flex-basis:50%; } }
+
+@media(max-width:1450px) {
+  .dashboard .history-row .event-time, .history-entry .history-row .event-time { display:inline; font-size:11px; white-space:normal; }
+}
+@media(max-width:600px) {
+  .history-row { flex-wrap:wrap; }
+  .history-row .grow { flex-basis:calc(100% - 55px); }
+  .history-row .event-time { margin-inline-start:43px; }
+}

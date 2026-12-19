@@ -44,6 +44,7 @@ class ScopeAdmission(ScopeRequest):
     approved: bool
     allow_paid: bool=False
     priority: bool=False
+    direct: bool=False
 
 
 class Choice(StrictModel):
@@ -121,6 +122,8 @@ class StatusView(StrictModel):
     stabilizing_files:int
     pending_notifications:int
     metrics:dict[str,int]
+    queue_active:int=0
+    queue_waiting:int=0
 
 
 def attach(router,public,automation,owner,manager):

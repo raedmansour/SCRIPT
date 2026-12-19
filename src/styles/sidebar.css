@@ -53,3 +53,5 @@
   .sidebar-footer { padding-inline: 0; }
 }
 @media(max-width:480px) { .sidebar,.collapsed .sidebar { padding: 14px 4px; } .brand,.collapsed .brand { padding: 0 4px 18px; } .brand-icon { width: 35px; height: 35px; } .sidebar .nav-link { padding-inline: 4px; } .nav-group { padding: 10px 0; } }
+.nav-link .nav-badge { margin-inline-start:auto; background:#344663; color:#d7e3ff; border-radius:5px; min-width:19px; text-align:center; font-size:11px; line-height:18px; padding-inline:4px; }
+.collapsed .nav-link .nav-badge { position:absolute; inset-inline-end:2px; top:2px; min-width:15px; line-height:15px; }

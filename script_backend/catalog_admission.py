@@ -12,7 +12,7 @@ from .files import checked_path,verify_pair,media_signature
 from .media_client import map_path
 from .automation_policy import execution_options,current_price,policy_valid
 from .ledger import pricing
-from .catalog import monitored
+from .monitoring import file_monitored
 
 
 READY_STATES=('ready','already-enhanced','enhanced-stale','output-unverified')
@@ -120,6 +120,8 @@ class CatalogAdmission:
                 return old
             if not request['approved'] or not self.service.config.inference_enabled:
                 fail(ErrorCode.UNAUTHORIZED)
+            if request.get('direct') and request['kind'] not in ('episode','movie'):
+                fail('invalid_scope')
             files,result=self.files(connection,request)
             pairs={}
             for file_id,item_ids in files.items():
@@ -137,7 +139,7 @@ class CatalogAdmission:
                 scope_id='scope-'+fingerprint(id)
                 self.service.register_scope_data(connection,scope_id,request['kind'],list(pairs))
                 try:
-                    admission=self.service.admit_transaction(connection,scope_id,actor=actor,approved=True,allow_paid=request['allow_paid'],reprocess=request['reprocess'],acknowledge_unmatched=request['acknowledge_unmatched'],partial=True)
+                    admission=self.service.admit_transaction(connection,scope_id,actor=actor,approved=True,allow_paid=request['allow_paid'],reprocess=request['reprocess'],acknowledge_unmatched=request['acknowledge_unmatched'] or (request.get('direct',False) and setting(connection,'preferences')['timing']=='arabic-authoritative'),partial=True,direct=request.get('direct',False))
                     for group in ('accepted','blocked','skipped'):
                         for item in admission[group]:
                             result[group].append({**item,**pairs[item['pair_id']]})
@@ -153,8 +155,7 @@ class CatalogAdmission:
         row=file_row(connection,file_id)
         if row['state']!='ready' or not policy_valid(connection):
             return None
-        work=connection.execute('SELECT metadata FROM media_works WHERE id=?',(row['work_id'],)).fetchone()
-        if not monitored(connection,row['work_id'],decode(work['metadata'])):
+        if not file_monitored(connection,file_id):
             return None
         paired=decode(row['pair'])
         key='automatic:'+fingerprint({'file':file_id,'pair':paired['id'],'epoch':epoch})
@@ -193,7 +194,7 @@ class CatalogAdmission:
         for row in rows:
             try:
                 pair=trusted_pair(self.service,row)
-                work=plan_estimates(Path(pair['arabic']),Path(pair['english']),options,request.get('acknowledge_unmatched',False))
+                work=plan_estimates(Path(pair['arabic']),Path(pair['english']),options,request.get('acknowledge_unmatched',False) or options.timing==TimingStrategy.ARABIC)
                 tokens=Tokens(sum(b.input for b in work),sum(b.output for b in work))
                 money=price.reserve_estimate(tokens) if price else None
                 estimates.append({'file_id':row['id'],'translation_requests':len(work),'estimated_tokens':asdict(tokens),'estimated_cost':asdict(money) if money else None})

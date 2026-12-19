@@ -10,7 +10,7 @@ from .accounting import UsageLedger,UsageSummary,Tokens
 from .alignment import Alignment,Discrepancy,analyze
 from .contracts import Job,Progress
 from .errors import Cancellation,EngineError,ErrorCode
-from .pipeline import PROMPT_VERSION,prepare,batches,review_batch,review_dispatch_request,translation_dispatch_request,estimate_input,validate_response,reconstruct
+from .pipeline import PROMPT_VERSION,prepare,batches,translation_dispatch_request,estimate_input,validate_response,reconstruct
 from .storage import MemoryBatchCache,JobRegistry,OutputDirectory,OutputReceipt,fingerprint
 from .subtitles import read_srt
 
@@ -38,6 +38,8 @@ class SubtitleEngine:
 
     def process(self,job: Job,cancellation: Cancellation|None=None,progress: Callable[[Progress],None]|None=None) -> EngineResult:
         cancellation=cancellation if cancellation is not None else Cancellation();cancellation.check()
+        if job.options.review:
+            raise EngineError(ErrorCode.CONFIGURATION,"Legacy AI Review jobs cannot be executed.")
         adapter=self.providers.adapter(job.selection);config=adapter.config
         if not config.model:raise EngineError(ErrorCode.CONFIGURATION,'Select a model before processing.')
         if not job.id or not job.pair_id:raise EngineError(ErrorCode.CONFIGURATION,'Job and pair identities are required.')
@@ -58,12 +60,12 @@ class SubtitleEngine:
         self.output.check_available(arabic,job.options.suffix,job.reprocess)
         self.jobs.claim(key,job.id,job.reprocess)
         receipt=None;requests=len(self.ledger.records(job.id));cached=0;completed=0;withheld=[];texts=dict(plan.preserved)
-        phase_total=len(work)*(2 if job.options.review else 1)
+        phase_total=len(work)
         def report(stage):
             if progress:
                 try:progress(Progress(job.id,stage,completed,phase_total,requests,cached))
                 except Exception:pass  # Observability must not change processing or publication.
-        def execute(batch,request,phase,review_texts=None):
+        def execute(batch,request,phase):
             nonlocal requests,cached
             cancellation.check()
             batch_key=fingerprint({**common,'phase':phase,'request':asdict(request),'targets':[t.cue.id for t in batch.targets],'reprocessing_job':job.id if job.reprocess else None})
@@ -71,10 +73,10 @@ class SubtitleEngine:
             # that same job, like an ordinary failed job, reuses completed batches.
             saved=self.cache.get(batch_key)
             if saved and isinstance(saved.get('response'),str):
-                try:result=validate_response(saved['response'],batch,job.options,review_texts)
+                try:result=validate_response(saved['response'],batch,job.options)
                 except EngineError:pass
                 else:cached+=1;report('batch-cached');return result
-            dispatch_base=review_dispatch_request(request) if phase=='review' else translation_dispatch_request(request)
+            dispatch_base=translation_dispatch_request(request)
             dispatch=dispatch_base
             for attempt in range(job.options.retry.attempts):
                 cancellation.check()
@@ -95,7 +97,7 @@ class SubtitleEngine:
                 requests+=1;start=monotonic();response=None;error=None
                 try:
                     response=adapter.generate(dispatch,cancellation)
-                    result=validate_response(response.text,batch,job.options,review_texts)
+                    result=validate_response(response.text,batch,job.options)
                 except EngineError as exc:error=exc
                 except Exception:error=EngineError(ErrorCode.INVALID_RESPONSE,'Adapter or response validation failed.',uncertain_charge=True)
                 detail=None
@@ -129,9 +131,9 @@ class SubtitleEngine:
                 delay=max(job.options.retry.initial_delay*2**attempt,error.retry_after or 0)
                 if delay>job.options.retry.maximum_delay:raise error
                 if error.code==ErrorCode.INVALID_RESPONSE:
-                    decisions='accept, keep_original, correct, uncertain' if phase=='review' else 'translate, keep, uncertain'
+                    decisions='translate, keep, uncertain'
                     ids=json.dumps([t.cue.id for t in batch.targets],ensure_ascii=False)
-                    correction='correct' if phase=='review' else 'translate'
+                    correction='translate'
                     reminder=f' Previous response failed validation: {error} Return valid JSON with exactly these IDs in order: {ids}. Each row has id, decision, text; use only {decisions}. {correction} requires nonempty Arabic dialogue; preservation requires "". Complete every requested row.'
                     revised=replace(dispatch_base,system=dispatch_base.system+reminder)
                     if estimate_input(revised)<=job.options.max_input_estimate:dispatch=revised
@@ -143,16 +145,6 @@ class SubtitleEngine:
                 report('batch-processing');result=execute(batch,batch.request,'translation');completed+=1;report('batch-complete')
                 withheld.extend(result.withheld)
                 texts.update(result.texts)
-                if job.options.review:
-                    selected=review_batch(batch,plan,job.options,result)
-                    if selected is not None:
-                        reviewed=execute(selected,selected.request,'review',result.texts);completed+=1;report('review-complete')
-                        texts.update(reviewed.texts)
-                        resolved={row['id'] for row in reviewed.response['cues'] if row['decision']=='correct'}
-                        withheld[:]=[i for i in withheld if i not in resolved]
-                        withheld.extend(reviewed.withheld)
-                    else:
-                        phase_total-=1
             cancellation.check();final,warnings=reconstruct(plan,texts,job.options)
             if arabic.overlaps:warnings+=(('arabic','source_timing_overlap'),)
             if english.overlaps:warnings+=(('english','source_timing_overlap'),)

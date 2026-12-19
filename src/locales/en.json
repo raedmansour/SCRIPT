@@ -806,5 +806,22 @@
   "Authorize local folders in Settings before adding mappings.": "Authorize local folders in Settings before adding mappings.",
   "invalid_media_folder": "Choose an existing accessible media folder.",
   "trusted_library_root_required": "Authorize the local folder in Settings first.",
-  "Unavailable": "Unavailable"
+  "Unavailable": "Unavailable",
+  "Recent Activity": "Recent Activity",
+  "Manual processing authorization": "Manual processing authorization",
+  "Authorize individual processing with the saved provider, model and spending limits.": "Authorize individual processing with the saved provider, model and spending limits.",
+  "manual_authorization_required": "Enable paid manual processing in AI Engine first.",
+  "legacy_pipeline_retired": "The legacy review pipeline was retired. Historical progress and charges are retained.",
+  "Monitor": "Monitor",
+  "Unmonitor": "Unmonitor",
+  "Monitored": "Monitored",
+  "Excluded by parent": "Excluded by parent",
+  "unmonitored": "Unmonitored",
+  "{count} pending jobs": "{count} pending jobs",
+  "Processing cancelled": "Processing cancelled",
+  "Processing failed": "Processing failed",
+  "Historical AI Review": "Historical AI Review",
+  "Processing duration (seconds)": "Processing duration (seconds)",
+  "Clearing history hides entries and preserves usage and subtitle files.": "Clearing history hides entries and preserves usage and subtitle files.",
+  "Estimates exclude retries. Budget checks apply at admission and dispatch.": "Estimates exclude retries. Budget checks apply at admission and dispatch."
 }

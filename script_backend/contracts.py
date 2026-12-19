@@ -110,7 +110,7 @@ class Price(StrictModel):
 
 class EngineSettings(StrictModel):
     budget: Budget
-    review: bool
+    review: bool = False
     timing: TimingStrategy
     max_requests: int=Field(ge=1,le=5000)
     batch_size: int=Field(ge=1,le=50)
@@ -260,6 +260,7 @@ class JobView(StrictModel):
     retry_at: str | None = None
     retry_count: int = 0
     provider_id: str
+    provider_kind: str | None = None
     model: str
     media: dict[str,str | None] | None = None
     scope: ScopeView

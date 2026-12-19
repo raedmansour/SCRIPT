@@ -1,6 +1,6 @@
 import {useState} from 'react';
 import {Link,useParams} from 'react-router-dom';
-import {Tv,Clapperboard,LayoutDashboard,RefreshCw,History,ListOrdered,Subtitles,Sparkles,ArrowLeft,ArrowUpRight,CheckCircle2,Clock,Eye,FileText,Wallet,Plug} from 'lucide-react';
+import {Tv,Clapperboard,LayoutDashboard,RefreshCw,History,ListOrdered,Subtitles,Sparkles,ArrowLeft,ArrowUpRight,CheckCircle2,Clock,Bookmark,FileText,Wallet,Plug} from 'lucide-react';
 import {useI18n} from '../i18n';
 import {PageHeader} from '../components/layout/PageHeader';
 import {Button} from '../components/ui/Button';
@@ -15,10 +15,11 @@ import type {Work,Scope,Item,MediaFile} from '../types/backend';
 import type {Media} from '../types/media';
 import {ScopeDialog} from './ScopeDialog';
 import {Notice,useAction} from './common';
+import {ApiError} from '../services/api';
 import {JobList} from './Activity';
 import {Progress} from '../components/ui/Progress';
 import {Status} from '../components/ui/Status';
-import {Switch} from '../components/ui/Switch';
+
 import {Dialog} from '../components/ui/Dialog';
 
 const poster=(w:Work,kind:'series'|'movies'):Media=>({
@@ -70,7 +71,7 @@ export function Dashboard(){
         <div className="coverage-legend">{[['Completed',o.enhanced,'refined'],['Remaining',o.remaining,'remaining'],['Missing',o.missing,'missing']].map(([label,count,style])=><span key={label}><i className={'legend-dot '+style}/>{t(String(label))}<b>{count}</b></span>)}</div>
       </div>}</Panel>
       <Panel title={t('Processing queue')} icon={ListOrdered} action={<Link className="text-link" to="/queue">{t('View queue')}<ArrowUpRight size={16}/></Link>}><JobList jobs={jobs.data?.filter(j=>!['completed','cancelled'].includes(j.state)).slice(0,3)} error={jobs.error} compact/></Panel>
-      <Panel title={t('Recent activity')} icon={History} action={<Link to="/history">{t('History')}</Link>}><JobList jobs={history.data?.slice(0,3)} error={history.error} compact history/></Panel>
+      <Panel title={t('Recent Activity')} icon={History} action={<Link className="text-link" to="/history">{t('View history')}<ArrowUpRight size={16}/></Link>}><JobList jobs={history.data?.slice(0,3)} error={history.error} compact history/></Panel>
       <Panel title={t('Integrations')} icon={Plug} action={<Link className="text-link" to="/integrations">{t('Manage')}<ArrowUpRight size={16}/></Link>}>
         <Notice error={integrations.error} loading={!integrations.data}/>{integrations.data&&['Sonarr','Radarr','Bazarr'].map((name,index)=>{
           const i=integrations.data!.find(row=>row.kind===name.toLowerCase());
@@ -150,6 +151,11 @@ export function Details({kind}:{kind:'series'|'movies'}){
   const {id}=useParams();
   return <TitleDetails key={id} id={id!} kind={kind}/>;
 }
+function MonitorButton({monitored,effective=monitored,disabled,onChange}:{monitored:boolean;effective?:boolean;disabled?:boolean;onChange:(enabled:boolean)=>void}){
+  const {t}=useI18n();
+  const label=t(monitored?'Unmonitor':'Monitor')+' · '+t(effective?'Monitored':'Unmonitored')+(monitored&&!effective?' · '+t('Excluded by parent'):'');
+  return <button type="button" className={'monitor-bookmark'+(effective?' monitored':'')} title={label} aria-label={label} aria-pressed={monitored} disabled={disabled} onClick={e=>{e.stopPropagation();onChange(!monitored)}}><Bookmark size={19} fill={monitored?'currentColor':'none'}/></button>
+}
 function TitleDetails({id,kind}:{id:string;kind:'series'|'movies'}){
   const {t}=useI18n();
   const [season,setSeason]=useState<number>(),[offset,setOffset]=useState(0),[scope,setScope]=useState<Scope>(),[detail,setDetail]=useState<string>();
@@ -160,6 +166,15 @@ function TitleDetails({id,kind}:{id:string;kind:'series'|'movies'}){
   const work=useRemote(()=>backend.work(id),id+'work');
   const refresh=()=>{data.refresh();work.refresh();seasons.refresh()};
   const action=useAction(refresh);
+  const process=async(scope:Scope)=>{
+    await action.run(async()=>{
+      const key='script-direct:'+JSON.stringify(scope);let request=localStorage.getItem(key);
+      if(!request){request=crypto.randomUUID();localStorage.setItem(key,request)}
+      const result=await backend.direct(scope,request);localStorage.removeItem(key);
+      if(!result.accepted.length)throw new ApiError(result.blocked[0]?.code||result.skipped[0]?.code||'missing_prerequisites',400);
+      window.dispatchEvent(new Event('script-queue-change'));return result;
+    },'Processing request recorded');
+  };
   const w=work.data,summary=w?.summary,title=w?.metadata.title||id;
   const percent=summary?.total?Math.round(100*summary.enhanced/summary.total):0;
   const selected=detail&&data.data?.find(i=>i.id===detail);
@@ -174,15 +189,15 @@ function TitleDetails({id,kind}:{id:string;kind:'series'|'movies'}){
         <div className="detail-meta">{w.metadata.year&&<span>{w.metadata.year}</span>}{(w.metadata.network||w.metadata.studio)&&<span>{w.metadata.network||w.metadata.studio}</span>}{kind==='series'&&ordered&&<span>{t('{count} seasons',{count:ordered.filter(s=>s.season!==0).length})}</span>}</div>
         {summary&&<><div className="detail-stats"><div><strong>{summary.total}</strong><span>{t('Media files')}</span></div><div><strong>{summary.enhanced}</strong><span>{t('Refined')}</span></div><div><strong>{summary.remaining}</strong><span>{t('Remaining')}</span></div></div>
           <div className="detail-coverage"><Progress value={percent}/><span>{t('{percent}% refined',{percent})}</span></div></>}
-        <div className="heading-actions"><Button variant="primary" disabled={!summary?.ready} onClick={()=>setScope(emptyScope(kind==='series'?'series':'movie',[id]))}><Sparkles size={18}/>{t('Process remaining')}</Button><Button busy={action.busy} onClick={()=>action.run(()=>backend.refreshWork(id),'Synchronization completed')}><RefreshCw size={17}/>{t('Scan Subtitles')}</Button></div>
+        <div className="heading-actions"><Button variant="primary" disabled={action.busy||!(kind==='series'?summary?.ready:data.data?.some(item=>item.state==='ready'))} onClick={()=>kind==='series'?setScope(emptyScope('series',[id])):void process(emptyScope('movie',[id]))}><Sparkles size={18}/>{t('Process remaining')}</Button><Button busy={action.busy} onClick={()=>action.run(()=>backend.refreshWork(id),'Synchronization completed')}><RefreshCw size={17}/>{t('Scan Subtitles')}</Button></div>
       </div>
     </section>}
-    {kind==='series'&&<div className="season-tabs" aria-label={t('Seasons')}>{ordered?.map(s=><button aria-pressed={activeSeason===s.season} className={activeSeason===s.season?'selected':''} onClick={()=>{setSeason(s.season);setOffset(0)}} key={s.season}><strong>{seasonLabel(s.season)}</strong><small>{t('{count} episodes',{count:s.items})}</small></button>)}</div>}
-    {w&&<div className="monitor-strip"><Eye size={20}/><div className="grow"><h3>{t(kind==='series'?'Monitor Series':'Monitor Movie')}</h3><p>{t('New eligible subtitles follow the global processing mode.')}</p></div><Switch checked={w.metadata.monitored!==false} disabled={action.busy||!w.available} onChange={enabled=>action.run(()=>backend.monitor(id,enabled))} label={t(kind==='series'?'Monitor Series':'Monitor Movie')}/></div>}
+    {kind==='series'&&<div className="season-tabs" aria-label={t('Seasons')}>{ordered?.map(s=><div className={'season-monitor-card'+(activeSeason===s.season?' selected':'')} key={s.season}><button aria-pressed={activeSeason===s.season} onClick={()=>{setSeason(s.season);setOffset(0)}}><strong>{seasonLabel(s.season)}</strong><small>{t('{count} episodes',{count:s.items})}</small></button><MonitorButton monitored={s.monitored} effective={s.effective_monitored} disabled={action.busy} onChange={enabled=>void action.run(()=>backend.monitorSeason(id,s.season,enabled))}/></div>)}</div>}
+    {w&&<div className="monitor-strip"><div className="grow"><h3>{t(kind==='series'?'Monitor Series':'Monitor Movie')}</h3><p>{t('New eligible subtitles follow the global processing mode.')}</p></div><MonitorButton monitored={w.metadata.monitored!==false} disabled={action.busy||!w.available} onChange={enabled=>void action.run(()=>backend.monitor(id,enabled))}/></div>}
     <Panel title={kind==='series'&&activeSeason!==undefined?seasonLabel(activeSeason):t('Subtitle files')} icon={Subtitles} action={kind==='series'&&activeSeason!==undefined?<Button small disabled={!ordered?.find(s=>s.season===activeSeason)?.ready} onClick={()=>setScope({...emptyScope('season',[id]),season:activeSeason})}>{t('Process remaining')}</Button>:undefined}>
       <Notice error={data.error||seasons.error} loading={!data.data||(kind==='series'&&!seasons.data)}/>
       <div className="table-scroll"><table><thead><tr><th scope="col">{t(kind==='series'?'Episode':'Media')}</th><th scope="col">{t('Arabic subtitle')}</th><th scope="col">{t('English subtitle')}</th><th scope="col">{t('Generated subtitle')}</th><th scope="col" className="right">{t('Actions')}</th></tr></thead>
-        <tbody>{data.data?.map(item=><tr key={item.id}><td><strong><bdi>{kind==='series'?episodeCode(item):title}</bdi></strong>{kind==='series'&&item.metadata.title&&item.metadata.title!=='TBA'&&<p><bdi>{item.metadata.title}</bdi></p>}</td><td><SourceStatus item={item} lang="ar"/></td><td><SourceStatus item={item} lang="en"/></td><td><OutputStatus item={item}/></td><td><div className="table-actions"><Button small onClick={()=>setDetail(item.id)}><FileText size={15}/>{t('Details')}</Button>{eligible.includes(item.state)&&<Button small disabled={['queued','preparing','processing'].includes(item.files[0]?.job_state||'')} onClick={()=>setScope({...emptyScope(kind==='series'?'episode':'movie',[],[item.id]),reprocess:item.state!=='ready'})}>{t(item.state==='ready'?'Process':'Reprocess')}</Button>}</div></td></tr>)}</tbody>
+        <tbody>{data.data?.map(item=><tr key={item.id}><td><div className="episode-heading">{kind==='series'&&<MonitorButton monitored={item.monitored} effective={item.effective_monitored} disabled={action.busy} onChange={enabled=>void action.run(()=>backend.monitorItem(item.id,enabled))}/>}<strong><bdi>{kind==='series'?episodeCode(item):title}</bdi></strong></div>{kind==='series'&&item.metadata.title&&item.metadata.title!=='TBA'&&<p><bdi>{item.metadata.title}</bdi></p>}</td><td><SourceStatus item={item} lang="ar"/></td><td><SourceStatus item={item} lang="en"/></td><td><OutputStatus item={item}/></td><td><div className="table-actions"><Button small onClick={()=>setDetail(item.id)}><FileText size={15}/>{t('Details')}</Button>{eligible.includes(item.state)&&<Button small disabled={action.busy||['queued','preparing','processing'].includes(item.files[0]?.job_state||'')} onClick={()=>void process({...emptyScope(kind==='series'?'episode':'movie',[],[item.id]),reprocess:item.state!=='ready'})}>{t(item.state==='ready'?'Process':'Reprocess')}</Button>}</div></td></tr>)}</tbody>
       </table></div>
       {(offset>0||(data.data?.length||0)>=50)&&<div className="heading-actions form-body"><Button disabled={!offset} onClick={()=>setOffset(x=>Math.max(0,x-50))}>{t('Previous')}</Button><Button disabled={(data.data?.length||0)<50} onClick={()=>setOffset(x=>x+50)}>{t('Next')}</Button></div>}
     </Panel>

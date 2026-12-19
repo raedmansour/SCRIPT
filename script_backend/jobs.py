@@ -14,7 +14,9 @@ from .db import decode, encode, now, setting
 from .files import verify_pair, JournaledOutput, recover_receipt, publication_unresolved
 from .ledger import budget, pricing
 from .service import fail, provider_config, transition, record_authorization
-from .automation_policy import policy_valid
+from .automation_policy import policy_valid, manual_policy_valid
+from .monitoring import file_monitored
+from script_engine.pipeline import PROMPT_VERSION
 
 
 ACTIVE = ('preparing','processing')
@@ -93,7 +95,9 @@ class JobManager:
             for row in connection.execute("SELECT * FROM jobs WHERE state IN ('preparing','processing','queued')").fetchall():
                 automatic = decode(row['authorization'])['mode']=='automatic'
                 if row['state']=='queued':
-                    if automatic:
+                    if self.legacy_incompatible(connection,row):
+                        transition(connection,row['id'],'blocked-prerequisites','legacy_pipeline_retired')
+                    elif automatic:
                         transition(connection,row['id'],'awaiting-authorization','restart_authorization')
                     continue
                 intent = decode(row['intent']) if row['intent'] else None
@@ -106,6 +110,14 @@ class JobManager:
                     command = row['command']
                     state = 'cancelled' if command=='cancel' else ('awaiting-authorization' if automatic else 'interrupted')
                     transition(connection,row['id'],state,'interrupted')
+            for row in connection.execute("SELECT * FROM jobs WHERE state IN ('paused','interrupted','awaiting-authorization','blocked-budget','blocked-prerequisites')").fetchall():
+                if row['error'] not in ('publication_unverified','legacy_pipeline_retired') and self.legacy_incompatible(connection,row):
+                    transition(connection,row['id'],'blocked-prerequisites','legacy_pipeline_retired')
+
+    @staticmethod
+    def legacy_incompatible(connection,row):
+        snap=decode(row['snapshot'])
+        return snap['options'].get('review',False) or (snap.get('prompt_version')!=PROMPT_VERSION and connection.execute('SELECT 1 FROM usage WHERE job_id=?',(row['id'],)).fetchone() is not None)
 
     def claim(self):
         with self.db.transaction(True) as connection:
@@ -124,10 +136,23 @@ class JobManager:
             rows=connection.execute(clause+' ORDER BY priority DESC,created,id LIMIT 100',args).fetchall()
             for row in rows:
                 auth=decode(row['authorization'])
+                snap=decode(row['snapshot'])
+                if self.legacy_incompatible(connection,row):
+                    transition(connection,row['id'],'blocked-prerequisites','legacy_pipeline_retired')
+                    continue
+                if snap.get('direct') and snap['provider']['metered'] and not manual_policy_valid(connection,snap):
+                    transition(connection,row['id'],'awaiting-authorization','manual_authorization_required')
+                    continue
+                if auth['mode']=='automatic' and snap['pair'].get('catalog_file_id') and not file_monitored(connection,snap['pair']['catalog_file_id']):
+                    transition(connection,row['id'],'awaiting-authorization','unmonitored')
+                    continue
                 if auth['mode']=='automatic' and not policy_valid(connection,auth):
                     transition(connection,row['id'],'awaiting-authorization','automatic_policy_changed')
                     continue
-                provider=decode(row['snapshot'])['provider']['id']
+                if snap.get('prompt_version')!=PROMPT_VERSION:
+                    snap['prompt_version']=PROMPT_VERSION
+                    connection.execute('UPDATE jobs SET snapshot=? WHERE id=?',(encode(snap),row['id']))
+                provider=snap['provider']['id']
                 if running.get(provider,0)>=limits.get(provider,maximum):
                     continue
                 cooldown=connection.execute('SELECT until_at FROM provider_cooldowns WHERE provider_id=?',(provider,)).fetchone()
@@ -165,6 +190,10 @@ class JobManager:
                 from .media_client import map_path
                 with self.db.transaction() as connection:
                     catalog=connection.execute('SELECT f.path,f.pair,f.available,w.available AS work_available,i.enabled,i.status,i.mappings FROM media_files f JOIN media_works w ON w.id=f.work_id JOIN integrations i ON i.kind=w.service WHERE f.id=?',(snapshot['pair']['catalog_file_id'],)).fetchone()
+                if auth['mode']=='automatic':
+                    with self.db.transaction() as connection:
+                        if not file_monitored(connection,snapshot['pair']['catalog_file_id']) or not policy_valid(connection,auth):
+                            fail('unmonitored')
                 if not catalog or not catalog['available'] or not catalog['work_available'] or not catalog['enabled'] or catalog['status'] not in ('synchronized','synchronizing') or str(map_path(catalog['path'],decode(catalog['mappings']),self.service.config.input_roots))!=snapshot['pair']['media_path']:
                     fail('missing_prerequisites')
                 current=decode(catalog['pair'])
@@ -227,6 +256,11 @@ class JobManager:
                         state='awaiting-authorization'
                     elif command=='pause' or self.stop.is_set():
                         state='paused' if command=='pause' else 'interrupted'
+                    elif snapshot.get('direct') and snapshot['provider']['metered'] and not manual_policy_valid(connection,snapshot):
+                        state='awaiting-authorization'
+                        code='manual_authorization_required'
+                    elif code=='unmonitored' or (auth['mode']=='automatic' and snapshot['pair'].get('catalog_file_id') and not file_monitored(connection,snapshot['pair']['catalog_file_id']) and not connection.execute('SELECT 1 FROM usage WHERE job_id=? AND record IS NOT NULL',(id,)).fetchone()):
+                        state='awaiting-authorization'
                     elif code in ('budget','request_limit'):
                         state='blocked-budget'
                     elif code in ('configuration','missing_prerequisites','authentication','incompatible_subtitles','invalid_subtitle','source_discrepancy','source_changed','media_unavailable','unsafe_media_path','path_mapping_required'):
@@ -255,24 +289,28 @@ class JobManager:
         connection.execute('UPDATE jobs SET retry_at=?,retry_count=? WHERE id=?',(due,count+1,row['id']))
         return True
 
-    def list(self, offset=0, limit=50, history=False):
+    def list(self, offset=0, limit=50, history=False, queue=False):
         with self.db.transaction() as connection:
-            clause = "WHERE state IN ('completed','failed','cancelled')" if history else ''
+            clause = "WHERE state IN ('completed','failed','cancelled') AND history_hidden=0" if history else "WHERE state NOT IN ('completed','cancelled')" if queue else ''
             rows = connection.execute('SELECT jobs.*, (SELECT count(*) FROM usage WHERE job_id=jobs.id AND record IS NOT NULL) AS settled_requests, (SELECT count(*) FROM usage WHERE job_id=jobs.id AND json_extract(record,\'$.retry\')=1) AS request_retries FROM jobs '+clause+' ORDER BY created DESC,id LIMIT ? OFFSET ?',(limit,offset)).fetchall()
-            return [self.public(row) for row in rows]
+            return [self.public(row,connection) for row in rows]
 
     def get(self,id):
         with self.db.transaction() as connection:
             row = connection.execute("SELECT jobs.*, (SELECT count(*) FROM usage WHERE job_id=jobs.id AND record IS NOT NULL) AS settled_requests, (SELECT count(*) FROM usage WHERE job_id=jobs.id AND json_extract(record,'$.retry')=1) AS request_retries FROM jobs WHERE id=?",(id,)).fetchone()
             if not row:
                 fail('not_found')
-            result = self.public(row)
+            result = self.public(row,connection)
             result['events'] = [dict(event) for event in connection.execute('SELECT state,code,timestamp FROM job_events WHERE job_id=? ORDER BY id DESC LIMIT 100',(id,))]
             result['authorizations'] = [{k:v for k,v in decode(event['evidence']).items() if k!='actor'} for event in connection.execute('SELECT evidence FROM authorizations WHERE job_id=? ORDER BY id DESC LIMIT 100',(id,))]
             return result
 
+    def clear_history(self):
+        with self.db.transaction(True) as connection:
+            connection.execute("UPDATE jobs SET history_hidden=1 WHERE state IN ('completed','failed','cancelled')")
+
     @staticmethod
-    def public(row):
+    def public(row,connection=None):
         snap, auth = decode(row['snapshot']),decode(row['authorization'])
         receipt = decode(row['receipt']) if row['receipt'] else None
         if receipt:
@@ -284,10 +322,22 @@ class JobManager:
             progress={**progress,'stage':row['state']}
         if progress and 'settled_requests' in row.keys():
             progress={**progress,'requests':max(progress['requests'],row['settled_requests']), 'request_retries':row['request_retries']}
+        media={'filename':Path(snap['pair'].get('media_path') or snap['pair']['arabic']).name,'file_id':snap['pair'].get('catalog_file_id'),'kind':snap['pair'].get('media_kind')}
+        if connection is not None and media['file_id']:
+            work=connection.execute('SELECT w.id,w.metadata FROM media_files f JOIN media_works w ON w.id=f.work_id WHERE f.id=?',(media['file_id'],)).fetchone()
+            if work:
+                meta=decode(work['metadata']);media.update(title=meta.get('title'),work_id=work['id'],poster_id=work['id'] if meta.get('poster_available') else None)
+                items=connection.execute("SELECT i.season,i.metadata FROM media_links l JOIN media_items i ON i.id=l.item_id WHERE l.file_id=? ORDER BY i.season,json_extract(i.metadata,'$.episodeNumber')",(media['file_id'],)).fetchall()
+                codes=[];titles=[]
+                for item in items:
+                    meta=decode(item['metadata']);number=meta.get('episodeNumber')
+                    if item['season'] is not None and isinstance(number,int):
+                        codes.append(f"S{item['season']:02d}E{number:02d}")
+                        if meta.get('title'):titles.append(meta['title'])
+                media.update(episode=' / '.join(codes) or None,episode_title=' / '.join(titles) or None)
         return {k:row[k] for k in ('id','pair_id','state','error','created','updated','command','priority','retry_at','retry_count')} | {
-            'provider_id':snap['provider']['id'],'model':snap['provider']['model'],'scope':snap['scope'],
-            'media':{'filename':Path(snap['pair'].get('media_path') or snap['pair']['arabic']).name,
-                     'file_id':snap['pair'].get('catalog_file_id'),'kind':snap['pair'].get('media_kind')},
+            'provider_id':snap['provider']['id'],'provider_kind':snap['provider']['kind'],'model':snap['provider']['model'],'scope':snap['scope'],
+            'media':media,
             'authorization':evidence,'budget':snap['budget'],'options':snap['options'],
             'progress':progress,'receipt':receipt}
 
@@ -316,6 +366,8 @@ class JobManager:
                     fail(ErrorCode.DUPLICATE)
                 if row['output_key'] and connection.execute("SELECT 1 FROM jobs WHERE output_key=? AND id<>? AND state NOT IN ('cancelled','failed','completed')",(row['output_key'],id)).fetchone():
                     fail(ErrorCode.DUPLICATE)
+                if self.legacy_incompatible(connection,row):
+                    fail('legacy_pipeline_retired')
                 auth = decode(row['authorization'])
                 snap = decode(row['snapshot'])
                 uncertain = connection.execute('SELECT 1 FROM usage WHERE job_id=? AND (uncertain=1 OR record IS NULL)',(id,)).fetchone()
@@ -335,7 +387,7 @@ class JobManager:
                 settings=setting(connection,'automation')
                 snap['recovery']={key:settings[key] for key in ('retry_minutes','max_retries')}
                 connection.execute('UPDATE jobs SET authorization=?,snapshot=? WHERE id=?',(encode(auth),encode(snap),id))
-                connection.execute('UPDATE jobs SET retry_count=0 WHERE id=?',(id,))
+                connection.execute('UPDATE jobs SET retry_count=0,history_hidden=0 WHERE id=?',(id,))
                 record_authorization(connection,id,auth,snap)
                 transition(connection,id,'queued')
             else:

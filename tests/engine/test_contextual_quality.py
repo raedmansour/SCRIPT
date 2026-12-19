@@ -212,9 +212,9 @@ class ContextualQualityTests(unittest.TestCase):
                 self.assertIsNotNone(selected)
                 self.assertEqual(validate_response(response(selected,{'2':('keep_original','')}),selected,opts,first.texts).texts['2'],original)
 
-    def test_review_request_and_budget_caps_prevent_partial_publication(self):
+    def test_single_stage_request_and_budget_caps_prevent_partial_publication(self):
         with FixtureProject() as p:
-            opts=EngineOptions(timing=TimingStrategy.ARABIC,batch_size=2,review=True,max_requests=1)
+            opts=EngineOptions(timing=TimingStrategy.ARABIC,batch_size=2,max_requests=1)
             engine,transport=p.engine();job=p.job(options=opts)
             with self.assertRaises(EngineError) as exc:engine.process(job)
             self.assertEqual(exc.exception.code,ErrorCode.REQUEST_LIMIT)
@@ -222,10 +222,10 @@ class ContextualQualityTests(unittest.TestCase):
             self.assertFalse(list(p.out.glob('*.srt')))
         with FixtureProject() as p:
             price=Pricing('fixture','fixture-model','USD','Synthetic pricing',date(2026,1,1),Decimal('1'),Decimal('2'),Decimal('.5'),Decimal('1'))
-            opts=EngineOptions(timing=TimingStrategy.ARABIC,batch_size=2,review=True)
+            opts=EngineOptions(timing=TimingStrategy.ARABIC,batch_size=2)
             a,e=map(lambda path:parse_srt(path.read_bytes()),(p.a,p.e))
             plan=prepare(a,e,analyze(a,e,PairEvidence(True)),opts);batch=batches(plan,opts)[0]
-            # The first request is affordable; the review reservation is not.
+            # The next translation request exceeds the remaining job budget.
             from script_engine.accounting import Tokens
             initial=price.reserve_estimate(Tokens(input=estimate_input(batch.request),output=batch.request.max_output_tokens)).amount
             engine,transport=p.engine();job=p.job(options=opts,budget=BudgetLimits(job=initial),pricing=price)

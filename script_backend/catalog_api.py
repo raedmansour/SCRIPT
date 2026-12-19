@@ -109,6 +109,14 @@ def attach(router,catalog,automation=None):
     def monitor(id:str,body:Monitoring):
         return catalog.monitor(id,body.monitored)
 
+    @router.put('/library/works/{id}/seasons/{season}/monitor')
+    def monitor_season(id:str,season:int,body:Monitoring):
+        return catalog.monitor_season(id,season,body.monitored)
+
+    @router.put('/library/items/{id}/monitor')
+    def monitor_item(id:str,body:Monitoring):
+        return catalog.monitor_item(id,body.monitored)
+
     @router.get('/library/works/{id}/seasons')
     def seasons(id:str):
         return catalog.seasons(id)

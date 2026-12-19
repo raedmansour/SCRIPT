@@ -1,5 +1,5 @@
 import {api,get,segment,ApiError} from './api';
-import type { Work,Item,Scope,Preview,Admission,Job,Settings,Automation,Status,Provider,Integration,Usage,Price,Activity,Budget,Preferences } from '../types/backend';
+import type { Work,Item,Scope,Preview,Admission,Job,Settings,Automation,Status,Provider,Integration,Usage,Price,Activity,Budget,Preferences,Monitoring } from '../types/backend';
 export const backend={
  settings:()=>get<Settings>('/settings'),
  savePreferences:(p:Omit<Preferences,'mode'>)=>api('/settings','PUT',p),
@@ -9,6 +9,7 @@ export const backend={
  roots:()=>get<{input_roots:string[];output_roots:string[];editable_roots:string[]}>('/settings/roots'),
  saveRoots:(roots:string[])=>api('/settings/roots','PUT',{roots}),
  saveEngine:(body:object)=>api<Settings>('/settings/engine','PUT',body),
+ manualAuthorization:(enabled:boolean)=>api<Settings>('/settings/manual-authorization','PUT',{enabled}),
  mode:(mode:string,allow_paid:boolean,acknowledge_unlimited:boolean)=>api('/processing-mode','PUT',{mode,allow_paid,acknowledge_unlimited}),
  scan:()=>api('/automation/scan','POST'),
  refreshLibrary:async()=>{const result=await api<{status:string;failures:{kind:string;code:string}[];catalog:{series:number;movies:number;total:number}}>('/automation/refresh','POST');if(result.status!=='idle')throw new ApiError(result.failures[0]?.code||'refresh_failed',400);return result},
@@ -16,14 +17,18 @@ export const backend={
  refreshWork:(id:string)=>api(`/library/works/${segment(id)}/refresh`,'POST'),
  work:(id:string)=>get<Work>('/library/works/'+segment(id)),
  monitor:(id:string,monitored:boolean)=>api('/library/works/'+segment(id)+'/monitor','PUT',{monitored}),
+ monitorSeason:(id:string,season:number,monitored:boolean)=>api('/library/works/'+segment(id)+'/seasons/'+season+'/monitor','PUT',{monitored}),
+ monitorItem:(id:string,monitored:boolean)=>api('/library/items/'+segment(id)+'/monitor','PUT',{monitored}),
  overview:()=>get<{series:number;movies:number;total:number;ready:number;remaining:number;enhanced:number;missing:number;unavailable:number;inaccessible:number}>('/library/overview'),
  items:(work:string,offset=0,season?:number,signal?:AbortSignal)=>get<Item[]>(`/library/works/${segment(work)}/items?offset=${offset}&limit=50${season!==undefined?'&season='+season:''}`,signal),
- seasons:(work:string)=>get<{season:number;items:number;ready:number}[]>(`/library/works/${segment(work)}/seasons`),
+ seasons:(work:string)=>get<({season:number;items:number;ready:number}&Monitoring)[]>(`/library/works/${segment(work)}/seasons`),
  select:(id:string,language:string,name:string|null,digest:string|null)=>api(`/library/files/${segment(id)}/selection/${language}`,'PUT',{name,digest}),
  preview:(scope:Scope)=>api<Preview>('/automation/scope-preview','POST',scope),
  admit:(scope:Scope,request_id:string,allow_paid:boolean,priority:boolean)=>api<Admission>('/automation/admit','POST',{...scope,request_id,approved:true,allow_paid,priority}),
- jobs:(offset=0)=>get<Job[]>(`/jobs?offset=${offset}&limit=50`),
+ direct:(scope:Scope,request_id:string)=>api<Admission>('/automation/admit','POST',{...scope,request_id,approved:true,direct:true}),
+ jobs:(offset=0)=>get<Job[]>(`/jobs?offset=${offset}&limit=50&queue=true`),
  history:(offset=0)=>get<Job[]>(`/history?offset=${offset}&limit=50`),
+ clearHistory:()=>api('/history','DELETE'),
  jobAction:(id:string,action:string,body:object)=>api(`/jobs/${segment(id)}/${action}`,'POST',body),
  prioritize:(id:string,priority:boolean)=>api(`/jobs/${segment(id)}/priority`,'PUT',{priority}),
  providers:()=>get<Provider[]>('/providers?limit=100'),
