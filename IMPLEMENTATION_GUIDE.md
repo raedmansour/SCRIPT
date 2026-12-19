@@ -80,3 +80,15 @@ Stage 04 adds native filesystem discovery, bounded stat reconciliation, authenti
 - Use /automation/scope-preview and /automation/admit for catalog actions with trusted IDs, current candidate evidence and idempotency keys. Show accepted, skipped and blocked items and preserve unknown cost. Source choices are writeable by authenticated file ID and digest.
 - The existing durable worker now includes per-provider concurrency, priority, bounded scheduled retries and provider cooldowns. Preserve job IDs, authorization, cached validated batches, source immutability and transactionally reserved budgets.
 - Stage 05 should connect the approved V3.4 controls through the existing service layer to the documented /api/v1 settings, discovery, scope, selection, queue and status contracts. Existing UI, localization and design remain preserved. Live integration and deployment qualification are still required.
+
+## Stage 05 frontend and account handoff
+
+Stage 05 connects the approved V3.4 frontend to the actual /api/v1 backend, with a distinct development-only design preview. Consult [frontend and account architecture](docs/stage05-frontend.md) and [verification report](docs/stage05-report.md) for the authoritative local setup, route mapping and remaining qualification work.
+
+- Permanent localhost frontend port 5151 is strict. Internal backend port 8765 remains separate. Use 5151 as the intended default published web port in Stage 06 and avoid exposing the backend directly.
+- Normal authentication uses a singleton owner account, Argon2id password hashes, opaque HttpOnly browser cookies and durable hashed sessions. Secure local account setup and CLI recovery migrate existing token installations and revoke sessions. The old token login becomes unavailable after owner creation. Provider encryption and dedicated webhook authentication stay separate.
+- Preserve exact-origin CSRF checks, loopback-only development setup and trusted proxy/TLS requirements. Do not use local initialization on a public service. Verify secure cookie behavior through the eventual HTTPS reverse proxy.
+- Production settings, library, candidates, authorization preview/admission, automation, job actions, history and usage rely on persisted backend state. The backend retains responsibility for dispatch, budgets, duplicate protection, immutable source evidence and output publication. Preview-only simulation is excluded from production builds.
+- Screenshots and browser evidence use isolated SQLite/media data and mocked external transports. They establish frontend/backend engineering behavior. Real media-service compatibility, live provider pricing and cinematic Arabic translation quality remain unqualified.
+
+Stage 05 awaits owner review; do not begin deployment until explicitly authorized.

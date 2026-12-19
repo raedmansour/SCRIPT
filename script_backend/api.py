@@ -18,6 +18,8 @@ from .db import encode, decode, now
 from .security import Config
 from .service import Service, fail
 from .jobs import JobManager
+from .accounts import Accounts, SESSION_COOKIE
+from .contracts import AccountLogin, AccountSetup, AccountChange
 
 
 def json_data(value):
@@ -78,6 +80,7 @@ Limit = Annotated[int,Query(ge=1,le=100)]
 def create_app(config=None, *, transport_factory=None, integration_transport_factory=None, background=True):
     config = config or Config.from_env()
     service = Service(config, transport_factory=transport_factory)
+    accounts = Accounts(service.db)
     manager = JobManager(service)
     from .catalog import Catalog
     from .catalog_api import attach
@@ -110,7 +113,7 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
     @app.exception_handler(EngineError)
     async def engine_error(request,exc):
         code = str(exc.code)
-        status = 401 if code=='authentication_required' else 403 if code=='unauthorized' else 404 if code=='not_found' else 409 if code in (
+        status = 401 if code in ('authentication_required','invalid_credentials') else 429 if code=='rate_limited' else 403 if code in ('unauthorized','csrf_rejected','setup_unavailable','secure_connection_required') else 404 if code=='not_found' else 409 if code in (
             'duplicate','invalid_transition','uncertain_charge_authorization','cache_in_use','missing_prerequisites','source_changed','budget','provider_unavailable','publication_unverified','idempotency_conflict','retry_existing_job','mode_request_superseded') else 400
         return problem(code,status)
 
@@ -140,10 +143,36 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
 
     bearer = HTTPBearer(auto_error=False)
 
-    def owner(credentials: Annotated[HTTPAuthorizationCredentials | None,Depends(bearer)]):
-        if not credentials or len(credentials.credentials)>256:
+    def local_request(request):
+        return (request.client is not None and request.client.host in ('127.0.0.1','::1') and
+                request.url.hostname in ('127.0.0.1','::1','localhost') and
+                not any(name in request.headers for name in ('forwarded','x-forwarded-for','x-forwarded-host','x-forwarded-proto')))
+
+    def cookie_transport(request):
+        if request.url.scheme!='https' and not local_request(request):
+            fail('secure_connection_required')
+
+    def csrf(request):
+        origin=f'{request.url.scheme}://{request.url.netloc}'
+        if request.headers.get('origin')!=origin or request.headers.get('x-script-request')!='1':
+            fail('csrf_rejected')
+
+    def setup_allowed(request):
+        return bool(config.allow_local_setup and not config.owner_token and local_request(request))
+
+    def owner(request: Request, credentials: Annotated[HTTPAuthorizationCredentials | None,Depends(bearer)]):
+        if credentials:
+            if len(credentials.credentials)>256:
+                fail('authentication_required')
+            return service.sessions.check(credentials.credentials)
+        token=request.cookies.get(SESSION_COOKIE)
+        if not token:
             fail('authentication_required')
-        return service.sessions.check(credentials.credentials)
+        cookie_transport(request)
+        actor=accounts.check(token)
+        if request.method not in ('GET','HEAD','OPTIONS'):
+            csrf(request)
+        return actor
 
     public = APIRouter(prefix='/api/v1')
     protected = APIRouter(prefix='/api/v1',dependencies=[Depends(owner)])
@@ -167,14 +196,54 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
     def login(body: Login):
         return service.sessions.create(body.owner_token.get_secret_value())
 
+    @public.get('/auth/status')
+    def account_status(request: Request):
+        status=accounts.status()
+        return {'initialized':status['initialized'],
+                'setup_available':not status['initialized'] and not status['legacy_required'] and setup_allowed(request)}
+
+    @public.post('/auth/setup',status_code=201)
+    def account_setup(request: Request,body: AccountSetup):
+        if not setup_allowed(request):
+            fail('setup_unavailable')
+        csrf(request)
+        accounts.setup(body.username,body.password.get_secret_value(),body.confirmation.get_secret_value())
+        return {'initialized':True}
+
+    @public.post('/auth/login')
+    def account_login(request: Request,body: AccountLogin):
+        cookie_transport(request)
+        csrf(request)
+        token,seconds=accounts.login(body.username,body.password.get_secret_value(),body.remember,
+                                     request.cookies.get(SESSION_COOKIE))
+        response=JSONResponse({'authenticated':True,'role':'owner'})
+        response.set_cookie(SESSION_COOKIE,token,max_age=seconds if body.remember else None,
+                            httponly=True,secure=request.url.scheme=='https',samesite='strict',path='/api/v1')
+        return response
+
     @protected.get('/auth/session')
     def session():
         return {'authenticated':True,'role':'owner'}
 
     @protected.delete('/auth/session')
-    def logout(actor: Annotated[str,Depends(owner)]):
-        service.sessions.revoke(actor)
-        return {'revoked':True}
+    def logout(request: Request,actor: Annotated[str,Depends(owner)]):
+        accounts.revoke(actor)
+        response=JSONResponse({'revoked':True})
+        response.delete_cookie(SESSION_COOKIE,path='/api/v1',httponly=True,samesite='strict',secure=request.url.scheme=='https')
+        return response
+
+    @protected.get('/auth/account')
+    def current_account():
+        return {'username':accounts.username()}
+
+    @protected.put('/auth/account')
+    def change_account(request: Request,body: AccountChange,actor: Annotated[str,Depends(owner)]):
+        accounts.change(actor,body.current_password.get_secret_value(),body.username,
+                        body.password.get_secret_value() if body.password else None,
+                        body.confirmation.get_secret_value() if body.confirmation else None)
+        response=JSONResponse({'changed':True})
+        response.delete_cookie(SESSION_COOKIE,path='/api/v1',httponly=True,samesite='strict',secure=request.url.scheme=='https')
+        return response
 
     @protected.get('/settings')
     def settings():
@@ -222,7 +291,7 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
 
     @protected.post('/providers/{id}/connection-test')
     def test_connection(id: str):
-        return asdict(service.adapter(id).test_connection(Cancellation()))
+        return service.test_provider(id,Cancellation())
 
     @protected.put('/selection')
     def selection(body: Active):
@@ -260,8 +329,12 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
         return {'job_ids':ids}
 
     @protected.get('/jobs',response_model=list[JobView])
-    def list_jobs(offset: Offset=0,limit: Limit=50):
-        return manager.list(offset,limit)
+    def list_jobs(request: Request,offset: Offset=0,limit: Limit=50):
+        items=[JobView.model_validate(item).model_dump(mode='json') for item in manager.list(offset,limit)]
+        tag='"'+sha256(encode(items).encode('utf8')).hexdigest()+'"'
+        if request.headers.get('if-none-match')==tag:
+            return Response(status_code=304,headers={'ETag':tag})
+        return JSONResponse(items,headers={'ETag':tag})
 
     @protected.get('/jobs/{id}',response_model=JobView)
     def job(id: str):

@@ -281,6 +281,8 @@ class JobManager:
         evidence = {k:v for k,v in auth.items() if k!='actor'}
         return {k:row[k] for k in ('id','pair_id','state','error','created','updated','command','priority','retry_at','retry_count')} | {
             'provider_id':snap['provider']['id'],'model':snap['provider']['model'],'scope':snap['scope'],
+            'media':{'filename':Path(snap['pair'].get('media_path') or snap['pair']['arabic']).name,
+                     'file_id':snap['pair'].get('catalog_file_id'),'kind':snap['pair'].get('media_kind')},
             'authorization':evidence,'budget':snap['budget'],'options':snap['options'],
             'progress':decode(row['progress']) if row['progress'] else None,'receipt':receipt}
 

@@ -122,6 +122,16 @@ MIGRATIONS = (
     CREATE TABLE provider_cooldowns (provider_id TEXT PRIMARY KEY, until_at TEXT NOT NULL);
     CREATE INDEX jobs_due ON jobs(state,retry_at,priority,created);
     """,
+    """
+    CREATE TABLE owner_account (id INTEGER PRIMARY KEY CHECK(id=1), username TEXT NOT NULL, password_hash TEXT NOT NULL);
+    CREATE TABLE auth_state (id INTEGER PRIMARY KEY CHECK(id=1), legacy_required INTEGER NOT NULL CHECK(legacy_required IN (0,1)), failures INTEGER NOT NULL DEFAULT 0, window_start TEXT);
+    INSERT INTO auth_state(id,legacy_required) VALUES(1,0);
+    ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'legacy';
+    CREATE TABLE auth_events (id INTEGER PRIMARY KEY, timestamp TEXT NOT NULL, code TEXT NOT NULL);
+    """,
+    """
+    CREATE TABLE provider_checks (provider_id TEXT PRIMARY KEY REFERENCES providers(id), configuration TEXT NOT NULL, checked_at TEXT NOT NULL, evidence TEXT, error TEXT);
+    """,
 )
 
 
@@ -176,6 +186,9 @@ class Database:
                     if statement.strip():
                         connection.execute(statement)
                 connection.execute(f'PRAGMA user_version={index+1}')
+                if index == 8 and version > 0:
+                    # Existing installations must migrate through the host CLI.
+                    connection.execute('UPDATE auth_state SET legacy_required=1 WHERE id=1')
             connection.commit()
         finally:
             connection.close()

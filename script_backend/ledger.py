@@ -157,8 +157,24 @@ class DurableLedger:
         with self.db.transaction() as connection:
             ledger = self.load(connection, clause, args)
             uncertain = sum(row['uncertain'] for row in connection.execute('SELECT uncertain FROM usage ' + clause, args))
+            groups = {}
+            for item in ledger.records():
+                key = (item.reservation.provider_id,item.reservation.model)
+                group = groups.setdefault(key,UsageLedger())
+                group._records[item.reservation.id] = item
+            breakdown = [{'provider_id':provider,'model':model,'usage':asdict(group.summary())}
+                         for (provider,model),group in sorted(groups.items())[:100]]
+            limits=budget(setting(connection,'budget'))
+            remaining=None
+            if limits.monthly is not None:
+                monthly=ledger if not job_id and since==now()[:7] else self.load(connection,'WHERE timestamp>=?',(now()[:7],))
+                charges=[r.guard_cost for r in monthly.records() if r.reservation.metered]
+                charges.extend(r.estimated_cost for r in monthly.outstanding() if r.metered)
+                if all(c is not None and c.currency==limits.currency for c in charges):
+                    remaining=asdict(Money(max(Decimal(0),limits.monthly-sum((c.amount for c in charges),Decimal(0))),limits.currency))
             return {'usage': asdict(ledger.summary()), 'outstanding_count': len(ledger.outstanding()), 'uncertain_requests': uncertain,
-                    'outstanding_estimates': [asdict(r.estimated_cost) if r.estimated_cost else None for r in ledger.outstanding()][:100]}
+                    'outstanding_estimates': [asdict(r.estimated_cost) if r.estimated_cost else None for r in ledger.outstanding()][:100],
+                    'provider_breakdown':breakdown,'remaining_monthly':remaining}
 
     def completed_averages(self, since=None):
         """Calculated costs only, grouped by unique completed item and currency."""

@@ -306,9 +306,56 @@ class Catalog:
             c.executemany('INSERT INTO media_links VALUES (?,?)',links-old_links)
         return len(items)
 
-    def works(self,kind,offset,limit):
+    @staticmethod
+    def summaries(connection):
+        """Aggregate item readiness from the same persisted associations used by detail."""
+        return connection.execute("""
+            SELECT w.id,w.service,w.available,w.metadata,
+              count(m.id) AS total,
+              sum(CASE WHEN m.state='ready' THEN 1 ELSE 0 END) AS ready,
+              sum(CASE WHEN m.state='already-enhanced' THEN 1 ELSE 0 END) AS enhanced,
+              sum(CASE WHEN m.state IN ('both-missing','arabic-missing','english-missing') THEN 1 ELSE 0 END) AS missing
+            FROM media_works w LEFT JOIN (
+              SELECT i.id,i.work_id,CASE WHEN i.available=0 OR w2.available=0 OR count(f.id)=0 THEN 'media-unavailable'
+              WHEN count(f.id)>1 THEN 'ambiguous'
+              WHEN (g.enabled=0 OR g.status<>'synchronized' OR g.last_success IS NULL) AND max(f.state) IN ('ready','already-enhanced','enhanced-stale','output-unverified') THEN 'catalog-stale'
+              ELSE max(f.state) END AS state
+              FROM media_items i JOIN media_works w2 ON w2.id=i.work_id
+              JOIN integrations g ON g.kind=w2.service
+              LEFT JOIN media_links l ON l.item_id=i.id LEFT JOIN media_files f ON f.id=l.file_id AND f.available=1
+              GROUP BY i.id
+            ) m ON m.work_id=w.id GROUP BY w.id
+        """).fetchall()
+
+    def overview(self):
         with self.db.transaction() as c:
-            return [{'id':r['id'],'available':bool(r['available']),'metadata':decode(r['metadata'])} for r in c.execute('SELECT * FROM media_works WHERE service=? ORDER BY id LIMIT ? OFFSET ?',(kind,limit,offset))]
+            rows=self.summaries(c)
+            return {key:sum(r[key] or 0 for r in rows) for key in ('total','ready','enhanced','missing')} | {'series':sum(r['service']=='sonarr' and r['available'] for r in rows),'movies':sum(r['service']=='radarr' and r['available'] for r in rows)}
+
+    def works(self,kind,offset,limit,query='',sort='library',status='all'):
+        with self.db.transaction() as c:
+            rows=[]
+            for r in self.summaries(c):
+                if r['service']!=kind:continue
+                meta=decode(r['metadata']); summary={k:r[k] or 0 for k in ('total','ready','enhanced','missing')}
+                if query.casefold() not in str(meta.get('title','')).casefold():continue
+                if status=='completed' and not (summary['total'] and summary['enhanced']==summary['total']):continue
+                if status=='incomplete' and summary['enhanced']==summary['total']:continue
+                if status=='missing' and not summary['missing']:continue
+                if status=='unmonitored' and meta.get('monitored') is not False:continue
+                rows.append({'id':r['id'],'available':bool(r['available']),'metadata':meta,'summary':summary})
+            if sort=='title':rows.sort(key=lambda r:str(r['metadata'].get('title','')).casefold())
+            elif sort=='year':rows.sort(key=lambda r:r['metadata'].get('year') or 0,reverse=True)
+            elif sort=='completion':rows.sort(key=lambda r:r['summary']['enhanced']/max(1,r['summary']['total']),reverse=True)
+            else:rows.sort(key=lambda r:r['id'])
+            return rows[offset:offset+limit]
+
+    def work(self,id):
+        with self.db.transaction() as c:
+            row=c.execute('SELECT id,available,metadata FROM media_works WHERE id=?',(id,)).fetchone()
+            if not row:
+                fail('not_found')
+            return {'id':row['id'],'available':bool(row['available']),'metadata':decode(row['metadata'])}
 
     def seasons(self,work):
         with self.db.transaction() as c:

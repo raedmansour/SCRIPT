@@ -59,6 +59,8 @@ class Service:
     def initialize(self):
         self.db.initialize()
         with self.db.transaction(True) as connection:
+            if self.config.owner_token:
+                connection.execute('UPDATE auth_state SET legacy_required=1 WHERE id=1')
             row = connection.execute('SELECT verifier FROM vault_metadata WHERE id=1').fetchone()
             if row:
                 try:
@@ -153,7 +155,35 @@ class Service:
         data = asdict(config)
         ref = data.pop('credential_ref')
         present = ref is not None and connection.execute('SELECT 1 FROM credentials WHERE id=?',(ref,)).fetchone() is not None
-        return {**data, 'enabled':enabled, 'credential_present':present}
+        result={**data, 'enabled':enabled, 'credential_present':present,'connection_status':'unverified'}
+        check=connection.execute('SELECT * FROM provider_checks WHERE provider_id=?',(config.id,)).fetchone()
+        if enabled and check and check['configuration']==fingerprint(asdict(config)):
+            result.update(connection_status='unavailable' if check['error'] else 'tested',
+                          connection_checked_at=check['checked_at'],
+                          connection_evidence=decode(check['evidence']) if check['evidence'] else None,
+                          connection_error=check['error'])
+        elif not enabled:
+            result['connection_status']='disabled'
+        return result
+
+    def test_provider(self,id,cancellation):
+        with self.db.transaction() as connection:
+            config=self.get_provider(connection,id,enabled=True)
+        adapter=ProviderRegistry([config],self.vault,self.transport_factory(config)).adapter(Selection(id))
+        evidence=None
+        error=None
+        try:
+            evidence=asdict(adapter.test_connection(cancellation))
+        except EngineError as exc:
+            error=exc
+        with self.db.transaction(True) as connection:
+            current=self.get_provider(connection,id)
+            if current==config:
+                connection.execute('INSERT INTO provider_checks VALUES(?,?,?,?,?) ON CONFLICT(provider_id) DO UPDATE SET configuration=excluded.configuration,checked_at=excluded.checked_at,evidence=excluded.evidence,error=excluded.error',
+                                   (id,fingerprint(asdict(config)),now(),encode(evidence) if evidence else None,str(error.code) if error is not None else None))
+        if error is not None:
+            raise error
+        return evidence
 
     def put_provider(self, id, values):
         enabled = values.pop('enabled')

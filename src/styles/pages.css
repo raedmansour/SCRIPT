@@ -889,3 +889,21 @@ button.history-row:hover {
 .history-usage{display:flex;flex-wrap:wrap;gap:10px 20px;color:var(--text-secondary);font-size:13px}
 @media(max-width:850px){.provider-grid{grid-template-columns:1fr;gap:0}.usage-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:580px){.media-grid,.media-grid.small,.media-grid.large{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 10px}.media-grid .media-info h3{font-size:13px}.media-grid .media-meta .status,html[lang=ar] .media-grid .media-meta .status{font-size:11px;padding-inline:0}.media-grid .media-count{font-size:11px}.media-grid .media-info{padding-inline:1px}.usage-body{padding:12px}.usage-metrics>div{padding:10px}}
+.auth-page { max-width: 440px; margin-inline: auto; padding: 24px; min-height: 100vh; display: grid; align-content: center; gap: 18px; }
+.auth-page .brand { padding: 0; }
+.auth-form { display: grid; gap: 16px; }
+.auth-check { display: flex; align-items: center; gap: 8px; }
+.auth-form .btn { width: 100%; }
+.job-row-live { border-bottom: 1px solid var(--border); min-width: 0; overflow-wrap: anywhere; }
+.job-row-live progress { width: 100%; accent-color: var(--accent); }
+.panel select,.library-toolbar select { min-height: 40px; min-width: 0; max-width: 100%; background: var(--input); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: 8px; color: var(--text-secondary); }
+.heading-actions { flex-wrap: wrap; min-width: 0; }
+.form-body bdi { overflow-wrap: anywhere; }
+@media(max-width: 800px) {
+  .app-shell,.app-shell.collapsed { transition: none; }
+  .topbar .breadcrumbs { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .topbar .btn { flex-shrink: 0; }
+  .dashboard .job-row { flex-wrap: wrap; }
+  .dashboard .job-row .grow { min-width: 90px; overflow-wrap: anywhere; }
+}
+.auth-page .brand-copy { display: block; }

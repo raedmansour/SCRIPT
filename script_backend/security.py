@@ -30,7 +30,7 @@ def secret_setting(name):
 class Config:
     directory: Path
     encryption_key: str
-    owner_token: str
+    owner_token: str | None = None
     input_roots: tuple[Path, ...] = ()
     output_roots: tuple[Path, ...] = ()
     allowed_endpoints: tuple[str, ...] = ()
@@ -38,10 +38,11 @@ class Config:
     integration_endpoints: tuple[str, ...] = ()
     sonarr_webhook_token: str | None = None
     radarr_webhook_token: str | None = None
+    allow_local_setup: bool = False
 
     def __post_init__(self):
         Fernet(self.encryption_key.encode('ascii'))
-        if not 32 <= len(self.owner_token) <= 256 or not self.owner_token.isascii():
+        if self.owner_token is not None and (not 32 <= len(self.owner_token) <= 256 or not self.owner_token.isascii()):
             raise ValueError('Owner token must contain at least 32 ASCII characters')
         if self.encryption_key == self.owner_token:
             raise ValueError('Owner token and vault key must be independent')
@@ -57,14 +58,15 @@ class Config:
             return tuple(Path(value) for value in os.environ.get(name, '').split(os.pathsep) if value)
         key = secret_setting('SCRIPT_ENCRYPTION_KEY')
         token = secret_setting('SCRIPT_OWNER_TOKEN')
-        if not key or not token:
-            raise ValueError('Vault key and owner token are required')
+        if not key:
+            raise ValueError('Vault key is required')
         return cls(Path(os.environ.get('SCRIPT_DATA_DIR', Path.home() / '.script-data')), key, token,
                    roots('SCRIPT_INPUT_ROOTS'), roots('SCRIPT_OUTPUT_ROOTS'),
                    tuple(x.rstrip('/') for x in os.environ.get('SCRIPT_ALLOWED_ENDPOINTS', '').split(',') if x),
                    os.environ.get('SCRIPT_ALLOW_INFERENCE') == '1',
                    tuple(x.rstrip('/') for x in os.environ.get('SCRIPT_INTEGRATION_ENDPOINTS','').split(',') if x),
-                   secret_setting('SCRIPT_SONARR_WEBHOOK_TOKEN'),secret_setting('SCRIPT_RADARR_WEBHOOK_TOKEN'))
+                   secret_setting('SCRIPT_SONARR_WEBHOOK_TOKEN'),secret_setting('SCRIPT_RADARR_WEBHOOK_TOKEN'),
+                   os.environ.get('SCRIPT_ALLOW_LOCAL_SETUP')=='1')
 
 
 class Vault:
@@ -105,18 +107,22 @@ class Sessions:
         return hmac.new(self.owner_token.encode('utf8'),token.encode('utf8'),sha256).hexdigest()
 
     def create(self, token):
-        if not hmac.compare_digest(token.encode('utf8'), self.owner_token.encode('utf8')):
+        if not self.owner_token or not hmac.compare_digest(token.encode('utf8'), self.owner_token.encode('utf8')):
             raise EngineError('authentication_required', 'Authentication required.')
         session = secrets.token_urlsafe(32)
         expiry = (datetime.now(timezone.utc) + timedelta(hours=12)).isoformat()
         with self.db.transaction(True) as connection:
+            if connection.execute('SELECT 1 FROM owner_account').fetchone():
+                raise EngineError('authentication_required', 'Authentication required.')
             connection.execute('DELETE FROM sessions WHERE expiry<=?', (now(),))
-            connection.execute('INSERT INTO sessions VALUES (?,?)', (self.digest(session), expiry))
+            connection.execute('INSERT INTO sessions(digest,expiry,kind) VALUES (?,?,?)', (self.digest(session), expiry,'legacy'))
         return {'token': session, 'expires_at': expiry}
 
     def check(self, token):
+        if not self.owner_token:
+            raise EngineError('authentication_required', 'Authentication required.')
         with self.db.transaction() as connection:
-            row = connection.execute('SELECT 1 FROM sessions WHERE digest=? AND expiry>?', (self.digest(token), now())).fetchone()
+            row = connection.execute("SELECT 1 FROM sessions WHERE digest=? AND expiry>? AND kind='legacy' AND NOT EXISTS(SELECT 1 FROM owner_account)", (self.digest(token), now())).fetchone()
         if row is None:
             raise EngineError('authentication_required', 'Authentication required.')
         return self.digest(token)

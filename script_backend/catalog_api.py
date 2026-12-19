@@ -51,12 +51,20 @@ def attach(router,catalog,automation=None):
         return automation.integration_sync(kind) if automation else catalog.sync(kind)
 
     @router.get('/library/series')
-    def series(offset:int=Query(0,ge=0),limit:int=Query(50,ge=1,le=100)):
-        return catalog.works('sonarr',offset,limit)
+    def series(offset:int=Query(0,ge=0),limit:int=Query(50,ge=1,le=100),q:str=Query('',max_length=200),sort:Literal['library','title','year','completion']='library',status:Literal['all','completed','incomplete','missing','unmonitored']='all'):
+        return catalog.works('sonarr',offset,limit,q,sort,status)
 
     @router.get('/library/movies')
-    def movies(offset:int=Query(0,ge=0),limit:int=Query(50,ge=1,le=100)):
-        return catalog.works('radarr',offset,limit)
+    def movies(offset:int=Query(0,ge=0),limit:int=Query(50,ge=1,le=100),q:str=Query('',max_length=200),sort:Literal['library','title','year','completion']='library',status:Literal['all','completed','incomplete','missing','unmonitored']='all'):
+        return catalog.works('radarr',offset,limit,q,sort,status)
+
+    @router.get('/library/overview')
+    def overview():
+        return catalog.overview()
+
+    @router.get('/library/works/{id}')
+    def work(id:str):
+        return catalog.work(id)
 
     @router.get('/library/works/{id}/seasons')
     def seasons(id:str):

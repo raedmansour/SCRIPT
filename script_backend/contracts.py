@@ -15,6 +15,25 @@ class Login(StrictModel):
     owner_token: SecretStr
 
 
+class AccountLogin(StrictModel):
+    username: str = Field(max_length=64)
+    password: SecretStr = Field(max_length=128)
+    remember: bool = False
+
+
+class AccountSetup(StrictModel):
+    username: str = Field(max_length=64)
+    password: SecretStr = Field(max_length=128)
+    confirmation: SecretStr = Field(max_length=128)
+
+
+class AccountChange(StrictModel):
+    current_password: SecretStr = Field(max_length=128)
+    username: str | None = Field(default=None,max_length=64)
+    password: SecretStr | None = Field(default=None,max_length=128)
+    confirmation: SecretStr | None = Field(default=None,max_length=128)
+
+
 class Preferences(StrictModel):
     suffix: str = Field(pattern=r'^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$')
     concurrency: int = Field(ge=1,le=4)
@@ -55,6 +74,10 @@ class Provider(StrictModel):
 class ProviderView(Provider):
     id: str
     credential_present: bool
+    connection_status: str = 'unverified'
+    connection_checked_at: str | None = None
+    connection_evidence: dict | None = None
+    connection_error: str | None = None
 
 
 class Credential(StrictModel):
@@ -188,6 +211,8 @@ class UsageView(StrictModel):
     uncertain_requests: int
     outstanding_estimates: list[MoneyView | None]
     completed_item_averages: dict | None = None
+    provider_breakdown: list[dict] = Field(default_factory=list)
+    remaining_monthly: MoneyView | None = None
 
 
 class ErrorDetail(StrictModel):
@@ -212,6 +237,7 @@ class JobView(StrictModel):
     retry_count: int = 0
     provider_id: str
     model: str
+    media: dict[str,str | None] | None = None
     scope: ScopeView
     authorization: AuthorizationView
     budget: Budget

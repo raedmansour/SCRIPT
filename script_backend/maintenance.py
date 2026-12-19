@@ -3,10 +3,12 @@ import argparse
 from pathlib import Path
 import sqlite3
 import os
+from getpass import getpass
 
 from .db import Database, MIGRATIONS
 from .jobs import ProcessLock
 from .service import transition
+from .accounts import Accounts
 
 
 def backup(directory, destination, include_encrypted=False):
@@ -55,6 +57,19 @@ def restore(source, directory):
     return db
 
 
+def recover_account(directory, username, password, confirmation):
+    db=Database(directory)
+    if not db.path.is_file():
+        raise ValueError('Existing database required')
+    lock=ProcessLock(db.directory)
+    lock.acquire()
+    try:
+        db.initialize()
+        Accounts(db).recover(username,password,confirmation)
+    finally:
+        lock.release()
+
+
 def main():
     parser=argparse.ArgumentParser(description='Offline SCRIPT storage maintenance')
     commands=parser.add_subparsers(dest='command',required=True)
@@ -65,11 +80,19 @@ def main():
     load=commands.add_parser('restore')
     load.add_argument('source',type=Path)
     load.add_argument('directory',type=Path)
+    recover=commands.add_parser('recover-account',help='Migrate or recover the owner on the stopped local host')
+    recover.add_argument('directory',type=Path)
+    recover.add_argument('username')
     args=parser.parse_args()
     if args.command=='backup':
         backup(args.directory,args.destination,args.include_encrypted)
-    else:
+    elif args.command=='restore':
         restore(args.source,args.directory)
+    else:
+        password=getpass('New owner password: ')
+        confirmation=getpass('Confirm password: ')
+        recover_account(args.directory,args.username,password,confirmation)
+        print('Owner account updated. Previous sessions revoked.')
 
 
 if __name__=='__main__':
