@@ -182,13 +182,16 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
 
     bearer = HTTPBearer(auto_error=False)
 
-    def local_request(request):
+    def local_request(request, *, allow_lan=False):
+        hosts=('127.0.0.1','::1','localhost')
+        if allow_lan:
+            hosts+=tuple(host.strip() for host in os.environ.get('SCRIPT_LOCAL_HTTP_HOSTS','').split(',') if host.strip())
         return (request.client is not None and request.client.host in ('127.0.0.1','::1',*os.environ.get('SCRIPT_LOCAL_PROXY_PEERS','').split(',')) and
-                request.url.hostname in ('127.0.0.1','::1','localhost') and
+                request.url.hostname in hosts and
                 not any(name in request.headers for name in ('forwarded','x-forwarded-for','x-forwarded-host','x-forwarded-proto')))
 
     def cookie_transport(request):
-        if request.url.scheme!='https' and not local_request(request):
+        if request.url.scheme!='https' and not local_request(request,allow_lan=True):
             fail('secure_connection_required')
 
     def csrf(request):

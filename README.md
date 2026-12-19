@@ -53,7 +53,7 @@ Replace the example with the actual trusted endpoint and use it in Engine. For a
 - A readable and writable host media directory for media and SRT sidecars. An empty directory is sufficient for first-run setup.
 - Local persistent storage for the database, encrypted vault and backups.
 
-The public [container image](https://github.com/raedmansour/SCRIPT/pkgs/container/script) is available at `ghcr.io/raedmansour/script:latest` and `ghcr.io/raedmansour/script:1.0.0`. Both can be pulled anonymously. The registry and source-build installations have been verified on Docker Desktop for Windows using Linux x86-64 containers. Other Docker host environments and architectures have not been independently verified. Python and Node.js are included in the source Docker build stages; neither is required on the host.
+The public [container image](https://github.com/raedmansour/SCRIPT/pkgs/container/script) is available at `ghcr.io/raedmansour/script:latest` and `ghcr.io/raedmansour/script:1.0.1`. Both can be pulled anonymously. The registry and source-build installations have been verified on Docker Desktop for Windows using Linux x86-64 containers. Other Docker host environments and architectures have not been independently verified. Python and Node.js are included in the source Docker build stages; neither is required on the host.
 
 Clone the public repository:
 
@@ -110,6 +110,7 @@ The supplied [compose.yaml](compose.yaml) and [.env.example](.env.example) defin
 | `SCRIPT_BACKUP_PATH` | Default `script-backups` volume or an absolute writable host folder |
 | `SCRIPT_ALLOW_INFERENCE` | Set to `1` to permit authorized inference; default `0` |
 | `SCRIPT_LOCAL_PROXY_PEERS` | Exact trusted local proxy peer address(es), if needed |
+| `SCRIPT_LOCAL_HTTP_HOSTS` | Optional comma-separated exact LAN hostnames or IP addresses allowed for authenticated HTTP |
 
 ### Install from GitHub Container Registry
 
@@ -121,11 +122,11 @@ docker compose -p script -f compose.yaml -f compose.registry.yaml up -d --no-bui
 docker compose -p script -f compose.yaml -f compose.registry.yaml ps
 ```
 
-The override uses `latest` by default. To remain on a specific release, change its image tag to `1.0.0`.
+The override uses `latest` by default. To remain on a specific release, change its image tag to `1.0.1`.
 
 ### Alternative: build from source
 
-To build the local `script:1.0.0` image instead, use the base Compose configuration:
+To build the local `script:1.0.1` image instead, use the base Compose configuration:
 
 ```sh
 docker compose -p script up -d --build --wait
@@ -133,6 +134,12 @@ docker compose -p script ps
 ```
 
 Open [http://127.0.0.1:5151/](http://127.0.0.1:5151/) (adjust the port if configured differently). SCRIPT binds to host loopback. Use HTTPS and a correctly configured trusted reverse proxy if exposing it beyond the local host.
+
+### Optional access on a trusted local network
+
+Create the owner account through localhost first. For LAN access, change the port binding in `compose.yaml` to `"${SCRIPT_PORT:-5151}:5151"` and set `SCRIPT_LOCAL_HTTP_HOSTS` in the private `.env` to the exact LAN address of the Docker host (for example, `192.168.1.10`). Configure `SCRIPT_LOCAL_PROXY_PEERS` to the exact trusted Docker gateway as described above.
+
+Restrict inbound TCP access to your trusted LAN subnet using the host firewall before recreating SCRIPT. Do not forward the port on your router. Local HTTP is unencrypted, and initial account setup remains limited to localhost. Use the server's LAN IP and configured port in the browser, and use HTTPS for access outside the trusted LAN.
 
 ### Persistent storage
 

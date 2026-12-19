@@ -4,6 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 from datetime import datetime, timedelta, timezone
 
 from cryptography.fernet import Fernet
@@ -66,6 +67,26 @@ class AccountTests(TestCase):
                 self.assertTrue(row['password_hash'].startswith('$argon2id$'))
                 self.assertNotIn(PASSWORD,row['password_hash'])
                 self.assertEqual(row['username'],'owner')
+
+    def test_explicit_lan_http_host(self):
+        lan='http://192.168.1.10:5151'
+        headers={'Origin':lan,'X-Script-Request':'1'}
+        with patch.dict('os.environ',{'SCRIPT_LOCAL_HTTP_HOSTS':'192.168.1.10','SCRIPT_LOCAL_PROXY_PEERS':'172.18.0.1'}):
+            with TestClient(create_app(self.config,background=False),base_url=lan,client=('172.18.0.1',50000)) as fresh:
+                self.assertFalse(fresh.get('/api/v1/auth/status').json()['setup_available'])
+                self.assertEqual(self.setup_owner(fresh,headers=headers).status_code,403)
+        with self.client() as local:
+            self.assertEqual(self.setup_owner(local).status_code,201)
+        with patch.dict('os.environ',{'SCRIPT_LOCAL_HTTP_HOSTS':'192.168.1.10','SCRIPT_LOCAL_PROXY_PEERS':'172.18.0.1'}):
+            with TestClient(create_app(self.config,background=False),base_url=lan,client=('172.18.0.1',50000)) as trusted:
+                self.assertFalse(trusted.get('/api/v1/auth/status').json()['setup_available'])
+                self.assertEqual(self.login(trusted,headers={}).status_code,403)
+                self.assertEqual(self.login(trusted,headers=headers).status_code,200)
+                self.assertEqual(trusted.get('/api/v1/settings').status_code,200)
+                self.assertEqual(trusted.get('/api/v1/settings',headers={'Host':'192.168.1.11:5151'}).status_code,403)
+                self.assertEqual(trusted.get('/api/v1/settings',headers={'X-Forwarded-For':'192.0.2.1'}).status_code,403)
+            with TestClient(create_app(self.config,background=False),base_url=lan,client=('192.0.2.1',50000)) as remote:
+                self.assertEqual(self.login(remote,headers=headers).status_code,403)
 
     def test_one_character_password(self):
         with self.client() as c:

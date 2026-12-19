@@ -1,7 +1,7 @@
 services:
   script:
     build: .
-    image: script:1.0.0
+    image: script:1.0.1
     init: true
     restart: unless-stopped
     stop_grace_period: 5m
@@ -12,6 +12,7 @@ services:
       SCRIPT_INPUT_ROOTS: /data/media
       SCRIPT_OUTPUT_ROOTS: /data/media
       SCRIPT_LOCAL_PROXY_PEERS: "${SCRIPT_LOCAL_PROXY_PEERS:-}"
+      SCRIPT_LOCAL_HTTP_HOSTS: "${SCRIPT_LOCAL_HTTP_HOSTS:-}"
     volumes:
       - script-data:/app-data
       - "${SCRIPT_BACKUP_PATH:-script-backups}:/backups"
