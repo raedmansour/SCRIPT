@@ -1,8 +1,8 @@
 # SCRIPT — Arabic Subtitle Manager
 
-SCRIPT is a self-hosted subtitle manager for movies and TV series. It uses AI to enhance Arabic SRT subtitles against the corresponding English dialogue, preserving timing, context and existing subtitle files.
+A self-hosted, AI-powered Arabic subtitle enhancement and management tool for Sonarr, Radarr, and Bazarr, with multi-provider support and spending controls.
 
-It is designed for local media libraries managed through Sonarr, Radarr and Bazarr. SCRIPT runs as a single Docker service with a web interface, a persistent SQLite database and configurable AI providers.
+SCRIPT enhances Arabic SRT subtitles against the corresponding English dialogue while preserving timing, context and existing subtitle files. It runs as a single Docker service with a web interface and a persistent SQLite database.
 
 ## Features
 
@@ -49,11 +49,11 @@ Replace the example with the actual trusted endpoint and use it in Engine. Apply
 ### Requirements
 
 - Docker Engine (or Docker Desktop) and Docker Compose v2.
-- An existing Docker network through which SCRIPT can reach the media services.
-- A readable and writable host media library containing SRT sidecars.
+- A Docker bridge network through which SCRIPT can reach the media services.
+- A readable and writable host media directory for media and SRT sidecars. An empty directory is sufficient for first-run setup.
 - Local persistent storage for the database, encrypted vault and backups.
 
-The current installation workflow builds `script:1.0.0` locally from this source checkout. A public registry image and external release have not been published.
+The current installation workflow builds `script:1.0.0` locally from this source checkout. Python and Node.js are installed inside the Docker build stages. The clean installation has been verified on Docker Desktop for Windows using Linux x86-64 containers. Other Docker host environments and architectures have not been independently verified. A public registry image and external release have not been published.
 
 From the repository directory on Linux or macOS:
 
@@ -69,7 +69,29 @@ Copy-Item .env.example .env
 docker network ls
 ```
 
-Edit `.env` before starting. Point `SCRIPT_MEDIA_PATH` to the actual media library and `SCRIPT_MEDIA_NETWORK` to the existing media-service network. Inspect that network's IPAM settings with `docker network inspect` using its actual name. For local HTTP setup on Docker Desktop, set `SCRIPT_LOCAL_PROXY_PEERS` to the exact trusted Docker gateway address if needed. Leave inference disabled during setup.
+If you do not already have a shared Docker network, create one for SCRIPT and connect your media services to it when you configure them:
+
+```sh
+docker network create media-services
+```
+
+Use an ordinary bridge network for host browser access. On Docker Desktop, an internal-only network does not publish the localhost port.
+
+Edit `.env` before starting. Set `SCRIPT_MEDIA_NETWORK` to the actual media-service network. Set `SCRIPT_MEDIA_PATH` to an existing host directory using the appropriate path format, for example:
+
+| Host | Example `.env` entry |
+| --- | --- |
+| Repository-relative folder | `SCRIPT_MEDIA_PATH=./media` |
+| Linux host | `SCRIPT_MEDIA_PATH=/srv/media` |
+| Windows host | `SCRIPT_MEDIA_PATH=D:/Media` |
+
+For Docker Desktop local HTTP setup, obtain the gateway of the network you selected (substitute its name if different):
+
+```sh
+docker network inspect media-services --format '{{(index .IPAM.Config 0).Gateway}}'
+```
+
+Set `SCRIPT_LOCAL_PROXY_PEERS` to that exact trusted gateway address if needed to allow local account creation and login. Leave inference disabled during setup.
 
 The supplied [compose.yaml](compose.yaml) and [.env.example](.env.example) define the following configuration.
 
@@ -121,7 +143,9 @@ Set per-job and monthly limits in Engine and inspect usage in the web interface.
 
 Automatic encrypted backups are enabled by default, scheduled every seven days with four successful archives retained. Local archives require the original vault key.
 
-Use Settings > Backup & Restore to export a password-encrypted portable backup; keep its password separately. To restore, sign in to the destination installation, select the portable backup and confirm. Active processing must finish before restoration. Restored paid work requires authorization.
+Use Settings > Backup & Restore to export a password-encrypted portable backup; keep its password separately. For a fresh destination, create a temporary local owner, sign in, select the portable backup and confirm. After restoration, sign in with the restored account. Active processing must finish before restoration.
+
+Restore retains stricter spending limits and revokes existing sessions. Restoration into a fresh installation enables a billing hold when the current month's complete usage cannot be established. Restored paid work requires authorization.
 
 Back up the media library separately. Application archives do not contain original or enhanced subtitle files, and media rediscovery alone cannot restore owner credentials or usage history.
 
