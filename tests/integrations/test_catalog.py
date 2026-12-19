@@ -52,10 +52,15 @@ class IntegrationTests(TestCase):
                 token=client.post(base+'/auth/session',json={'owner_token':config.owner_token}).json()['token']
                 headers={'Authorization':'Bearer '+token}
                 for kind in ('sonarr','radarr','bazarr'):
-                    response=client.put(base+'/integrations/'+kind,headers=headers,json={'url':url,'secret':'synthetic-secret','mappings':[{'source':'/tv','destination':str(media)}]})
+                    draft={'url':url,'secret':'synthetic-secret'}
+                    self.assertEqual(client.put(base+'/integrations/'+kind,headers=headers,json=draft).status_code,400)
+                    verification=client.post(base+'/integrations/'+kind+'/connection-test',headers=headers,json={**draft,'authorized':True}).json()['verification']
+                    response=client.put(base+'/integrations/'+kind,headers=headers,json={**draft,'verification':verification,'mappings':[{'source':'/tv','destination':str(media)}]})
                     self.assertEqual(response.status_code,200,response.text)
+                    self.assertEqual(response.json()['status'],'synchronized')
+                    self.assertEqual(client.put(base+'/integrations/'+kind,headers=headers,json={**draft,'url':'http://192.168.100.200:8989','verification':verification}).status_code,400)
                     self.assertNotIn('synthetic-secret',response.text)
-                    self.assertEqual(client.post(base+'/integrations/'+kind+'/connection-test',headers=headers).status_code,200)
+                    self.assertEqual(client.post(base+'/integrations/'+kind+'/connection-test',headers=headers,json={'url':url,'authorized':True}).status_code,200)
                     response=client.post(base+'/integrations/'+kind+'/sync',headers=headers)
                     self.assertEqual(response.status_code,200,response.text)
                 seasons=client.get(base+'/library/works/sonarr:1/seasons',headers=headers).json()
@@ -81,6 +86,7 @@ class IntegrationTests(TestCase):
                 self.assertEqual(client.get(base+'/jobs',headers={**headers,'If-None-Match':jobs.headers['etag']}).status_code,304)
                 self.assertEqual(set(transport.calls),{'GET'})
                 self.assertEqual(originals,{p:p.read_bytes() for p in media.glob('*.srt')})
+                self.assertEqual(map_path(str(media/'Show.mkv'),[],(media,)),media/'Show.mkv')
                 self.assertEqual(map_path('C:\\TV\\Show.mkv',[{'source':'C:\\TV','destination':str(media)}],(media,)),media/'Show.mkv')
                 with self.assertRaises(EngineError):
                     map_path('/tv/../Show.mkv',[{'source':'/tv','destination':str(media)}],(media,))
@@ -134,6 +140,58 @@ class IntegrationTests(TestCase):
         with self.assertRaises(EngineError):
             endpoint('http://169.254.169.254',())
 
+    def test_owner_authorization_and_credential_isolation(self):
+        class AuthTransport(FixtureTransport):
+            def send(self,request,cancellation):
+                if request.headers['X-Api-Key']!='owner-key':
+                    return HttpResponse(401,{},b'{}')
+                return super().send(request,cancellation)
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp); transport=AuthTransport()
+            config=Config(root/'data',Fernet.generate_key().decode(),'owner-'+'x'*40)
+            with TestClient(create_app(config,integration_transport_factory=lambda _:transport,background=False)) as client:
+                token=client.post('/api/v1/auth/session',json={'owner_token':config.owner_token}).json()['token']
+                headers={'Authorization':'Bearer '+token}
+                route='/api/v1/integrations/sonarr'
+                draft={'url':'http://192.168.100.200:8989','secret':'owner-key'}
+                self.assertEqual(client.post(route+'/connection-test',headers=headers,json=draft).status_code,400)
+                proof=client.post(route+'/connection-test',headers=headers,json={**draft,'authorized':True}).json()['verification']
+                self.assertEqual(client.get('/api/v1/integrations',headers=headers).json(),[])
+                self.assertEqual(client.put(route,headers=headers,json={**draft,'secret':'wrong','verification':proof}).status_code,400)
+                self.assertEqual(client.put('/api/v1/integrations/radarr',headers=headers,json={**draft,'verification':proof}).status_code,400)
+                saved=client.put(route,headers=headers,json={**draft,'verification':proof})
+                self.assertEqual(saved.status_code,200)
+                self.assertNotIn('owner-key',saved.text)
+                self.assertEqual(client.post(route+'/connection-test',headers=headers,json={**draft,'secret':'wrong','authorized':True}).status_code,400)
+                self.assertEqual(client.get('/api/v1/integrations',headers=headers).json()[0]['status'],'synchronized')
+                self.assertEqual(client.post(route+'/connection-test',headers=headers,json={'url':draft['url'],'authorized':True}).status_code,200)
+                self.assertEqual(client.put(route,headers=headers,json={'url':draft['url'],'enabled':False,'remove_credential':True}).status_code,200)
+                self.assertFalse(client.get('/api/v1/integrations',headers=headers).json()[0]['credential_present'])
+
+    def test_dns_scope_and_redirect_rejection(self):
+        import socket
+        from unittest.mock import patch
+        from script_backend.media_client import endpoint,integration_transport,Client
+        for url in ('http://192.168.100.200:8989','http://[fd00::200]:8989','http://sonarr:8989'):
+            self.assertEqual(endpoint(url),url)
+        for url in ('http://169.254.169.254','http://[fe80::1]','http://8.8.8.8'):
+            with self.assertRaises(EngineError):
+                endpoint(url)
+        answers=[(socket.AF_INET,socket.SOCK_STREAM,0,'',('192.168.1.2',8989)),(socket.AF_INET,socket.SOCK_STREAM,0,'',('169.254.169.254',8989))]
+        with patch('socket.getaddrinfo',return_value=answers),patch('socket.socket') as opened:
+            with self.assertRaises(EngineError):
+                integration_transport('http://sonarr:8989').connector(('sonarr',8989),1)
+            opened.assert_not_called()
+        class Redirect:
+            calls=0
+            def send(self,request,cancellation):
+                self.calls+=1
+                return HttpResponse(302,{'location':'http://169.254.169.254'},b'')
+        remote=Redirect()
+        with self.assertRaises(EngineError):
+            Client('sonarr','http://sonarr:8989','owner-key',remote).status()
+        self.assertEqual(remote.calls,1)
+
     def test_path_mapping_longest_prefix_missing_and_link_guard(self):
         from script_backend.media_client import safe_local
         from unittest.mock import patch
@@ -164,7 +222,9 @@ class IntegrationTests(TestCase):
             with TestClient(create_app(config,integration_transport_factory=lambda _:transport,background=False)) as client:
                 token=client.post('/api/v1/auth/session',json={'owner_token':config.owner_token}).json()['token']
                 headers={'Authorization':'Bearer '+token}
-                client.put('/api/v1/integrations/sonarr',headers=headers,json={'url':url,'secret':'synthetic-secret','mappings':[{'source':'/tv','destination':str(root)}]})
+                draft={'url':url,'secret':'synthetic-secret'}
+                proof=client.post('/api/v1/integrations/sonarr/connection-test',headers=headers,json={**draft,'authorized':True}).json()['verification']
+                client.put('/api/v1/integrations/sonarr',headers=headers,json={**draft,'verification':proof,'mappings':[{'source':'/tv','destination':str(root)}]})
                 self.assertEqual(client.post('/api/v1/integrations/sonarr/sync',headers=headers).status_code,200)
                 transport.damaged=True
                 self.assertEqual(client.post('/api/v1/integrations/sonarr/sync',headers=headers).status_code,400)

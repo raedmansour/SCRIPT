@@ -186,7 +186,9 @@ class Automation:
             self.manager.wake.set()
 
     def integration_sync(self,kind):
-        with self.lock:
+        if not self.lock.acquire(blocking=False):
+            fail('synchronization_busy')
+        try:
             result=self.catalog.sync(kind,scan_subtitles=False,cancellation=self.cancellation)
             self.discovery.refresh_index()
             if kind!='bazarr':
@@ -195,6 +197,8 @@ class Automation:
                 self.discovery.reconcile(ids,origin='manual',force=True)
             self.wake.set()
             return result
+        finally:
+            self.lock.release()
 
     def notification(self,service,work_id,event,*,internal=False,identity=None):
         with self.db.transaction(True) as c:

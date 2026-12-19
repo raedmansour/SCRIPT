@@ -16,7 +16,7 @@ from script_backend.api import create_app
 from script_backend.security import Config
 
 sys.path.insert(0,str(Path(__file__).parents[1]/'engine'))
-from fixtures import FixtureProject, FixtureHandler, MockTransport
+from fixtures import FixtureProject, FixtureHandler, MockTransport, response
 
 
 def request(port, path, method='GET', data=None, token=None):
@@ -63,7 +63,8 @@ def main():
     with FixtureProject() as project:
         config=Config(project.root/'data',Fernet.generate_key().decode(),'smoke-'+'x'*40,
                       (project.root,),(project.out,),(),True)
-        transport=MockTransport(FixtureHandler())
+        handler=FixtureHandler()
+        transport=MockTransport(lambda req,cancel: response({'data':[{'id':'fixture-model'}]}) if req.method=='GET' else handler(req,cancel))
         app,server,thread,port,start_ms=start(config,transport)
         try:
             assert request(port,'/health')[0]==200
@@ -73,8 +74,9 @@ def main():
             settings=request(port,'/settings',token=token)[1]
             prefs=settings['preferences']; prefs.pop('mode'); prefs['batch_size']=2
             assert request(port,'/settings','PUT',prefs,token)[0]==200
-            assert request(port,'/providers/fixture','PUT',{'kind':'openai','model':'fixture-model'},token)[0]==200
-            assert request(port,'/providers/fixture/credential','PUT',{'secret':'synthetic-smoke-key'},token)[0]==200
+            draft={'kind':'openai','model':'fixture-model','secret':'synthetic-smoke-key'}
+            proof=request(port,'/providers/fixture/connection-test','POST',draft,token)[1]['verification']
+            assert request(port,'/providers/fixture','PUT',{**draft,'verification':proof},token)[0]==200
             assert request(port,'/selection','PUT',{'provider_id':'fixture','model':'fixture-model'},token)[0]==200
             service=app.state.service
             service.register_pair('pair',project.a,project.e,project.out,identity_confirmed=True)
@@ -91,7 +93,7 @@ def main():
                 sleep(.05)
             assert state['state']=='completed',state
             assert original==(project.a.read_bytes(),project.e.read_bytes())
-            assert len(transport.requests)==3
+            assert sum(req.method=='POST' for req in transport.requests)==3
             cpu_start=process_time()
             sleep(2)
             cpu_ms=round((process_time()-cpu_start)*1000)
@@ -105,7 +107,7 @@ def main():
             assert request(port,'/ready')[0]==200
             assert request(port,'/settings',token=token)[1]['preferences']['batch_size']==2
             assert request(port,f'/jobs/{job}',token=token)[1]['state']=='completed'
-            assert len(transport.requests)==3
+            assert sum(req.method=='POST' for req in transport.requests)==3
             assert len(list(project.out.glob('*.srt')))==1
             usage=request(port,'/usage',token=token)[1]
             assert usage['usage']['requests']==3

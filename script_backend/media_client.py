@@ -12,14 +12,19 @@ from .security import local_address
 from .service import fail
 
 
-def endpoint(url, allowed):
+def endpoint(url, allowed=None):
     url = url.rstrip('/')
-    p = urlsplit(url)
-    if (url not in allowed or p.scheme not in ('http','https') or not p.hostname
+    try:
+        p = urlsplit(url)
+        _ = p.port
+    except ValueError:
+        fail('invalid_integration_url')
+    if (p.scheme not in ('http','https') or not p.hostname
             or p.username or p.password or p.query or p.fragment or '%' in url
             or '\\' in url or '..' in p.path or any(ord(c)<33 for c in url)):
+        fail('invalid_integration_url')
+    if allowed is not None and url not in allowed:
         fail('unsafe_integration_endpoint')
-    _ = p.port
     try:
         literal=ipaddress.ip_address(p.hostname)
     except ValueError:
@@ -89,13 +94,21 @@ def mapped_candidate(value,mappings):
         if type(prefix)==type(path) and path.is_relative_to(prefix):
             matches.append((len(prefix.parts),prefix,mapping['destination']))
     if not matches:
-        fail('path_mapping_required')
+        candidate=Path(value)
+        if not candidate.is_absolute():
+            fail('path_mapping_required')
+        return candidate
     _,prefix,dest=max(matches,key=lambda m:m[0])
     return Path(dest).joinpath(*path.relative_to(prefix).parts)
 
 
 def map_path(value, mappings, roots):
-    return safe_local(mapped_candidate(value,mappings),roots)
+    candidate=mapped_candidate(value,mappings)
+    if not roots:
+        fail('trusted_library_root_required')
+    if not any(candidate.is_relative_to(root.absolute()) for root in roots):
+        fail('trusted_library_root_required')
+    return safe_local(candidate,roots)
 
 
 class Client:
@@ -123,6 +136,8 @@ class Client:
                 return None
             if response.status in (502,503,504) and attempt==0:
                 continue
+            if response.status in (502,503,504):
+                fail('integration_unavailable')
             if response.status!=200:
                 fail('integration_http_error')
             try:
@@ -149,7 +164,15 @@ class Client:
         data=self.get('/api/system/status' if self.kind=='bazarr' else '/api/v3/system/status')
         if not isinstance(data,dict):
             fail('integration_invalid_response')
-        return str(data.get('version',data.get('bazarr_version','unknown')))[:80]
+        name=data.get('appName')
+        if isinstance(name,str) and name.lower()!=self.kind:
+            fail('integration_identity_mismatch')
+        version=data.get('version',data.get('bazarr_version'))
+        if version is None and isinstance(data.get('data'),dict):
+            version=data['data'].get('bazarr_version')
+        if not isinstance(version,str) or not version.strip():
+            fail('integration_invalid_response')
+        return version[:80]
 
     def bazarr_rows(self,path):
         result=[]

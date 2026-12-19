@@ -1,6 +1,10 @@
 """Persistent catalog synchronization and trusted scope previews."""
 from pathlib import Path
-from threading import Lock
+from threading import RLock
+import hashlib
+import hmac
+import secrets
+import time
 from script_engine.errors import EngineError
 from .db import encode, decode, now, setting
 from .service import fail
@@ -36,7 +40,8 @@ class Catalog:
         self.db=service.db
         self.config=service.config
         self.transport_factory=transport_factory or integration_transport
-        self.lock=Lock()
+        self.lock=RLock()
+        self.verification_key=secrets.token_bytes(32)
 
     def configuration(self):
         with self.db.transaction() as c:
@@ -46,10 +51,10 @@ class Catalog:
     def public(row):
         return {k:row[k] for k in ('kind','url','enabled','status','last_success','last_full_sync','error','version')}|{'mappings':decode(row['mappings']),'credential_present':row['secret'] is not None,'progress':decode(row['progress']) if row['progress'] else None}
 
-    def configure(self,kind,url,enabled,mappings,secret=None,remove_credential=False):
+    def configure(self,kind,url,enabled,mappings,secret=None,remove_credential=False, *, owner_verified=False):
         if kind not in KINDS:
             fail('not_found')
-        url=endpoint(url,self.config.integration_endpoints)
+        url=endpoint(url,None if owner_verified else self.config.integration_endpoints)
         seen=set()
         for m in mappings:
             source=remote_path(m['source'])
@@ -68,18 +73,69 @@ class Catalog:
                 encrypted=self.service.vault.cipher.encrypt((kind+':'+url+':'+secret).encode())
             c.execute('INSERT INTO integrations(kind,url,enabled,mappings,secret,status) VALUES (?,?,?,?,?,?) ON CONFLICT(kind) DO UPDATE SET url=excluded.url,enabled=excluded.enabled,mappings=excluded.mappings,secret=excluded.secret,status=excluded.status,error=NULL,version=NULL,progress=NULL,last_success=CASE WHEN integrations.url=excluded.url THEN integrations.last_success ELSE NULL END',
                       (kind,url,int(enabled),encode(mappings),encrypted,'configured' if enabled else 'disabled'))
+            if old and old['url']==url and old['secret']==encrypted and old['enabled']==int(enabled):
+                c.execute('UPDATE integrations SET status=?,error=?,version=?,progress=? WHERE kind=?',(old['status'],old['error'],old['version'],old['progress'],kind))
             if old and old['url']!=url and kind!='bazarr':
                 c.execute('UPDATE media_works SET available=0 WHERE service=?',(kind,))
             if old and (old['url']!=url or old['mappings']!=encode(mappings)):
                 c.execute('UPDATE integrations SET last_full_sync=NULL WHERE kind=?',(kind,))
             return self.public(c.execute('SELECT * FROM integrations WHERE kind=?',(kind,)).fetchone())
 
+    def draft(self,kind,url,secret):
+        url=endpoint(url)
+        with self.db.transaction() as c:
+            old=c.execute('SELECT * FROM integrations WHERE kind=?',(kind,)).fetchone()
+        revision=old['secret'] if old and old['secret'] else b''
+        if secret is None and old and old['url']==url and revision:
+            prefix=kind+':'+url+':'
+            raw=self.service.vault.cipher.decrypt(revision).decode()
+            if not raw.startswith(prefix):
+                fail('integration_authentication')
+            secret=raw[len(prefix):]
+        if not secret or len(secret)>4000 or any(not 32<ord(x)<127 for x in secret):
+            fail('integration_missing_prerequisites')
+        return url,secret,revision,old
+
+    def proof(self,kind,url,secret,revision,expiry):
+        data=encode([kind,url,secret,revision.hex(),expiry]).encode()
+        return hmac.new(self.verification_key,data,hashlib.sha256).hexdigest()
+
+    def test_draft(self,kind,url,secret,authorized):
+        if not authorized:
+            fail('unsafe_integration_endpoint')
+        with self.lock:
+            url,key,revision,_=self.draft(kind,url,secret)
+            version=Client(kind,url,key,self.transport_factory(url)).status()
+            expiry=int(time.time())+300
+            return {'status':'connected','version':version,'verification':f'{expiry}.{self.proof(kind,url,key,revision,expiry)}'}
+
+    def save_draft(self,kind,url,enabled,mappings,secret,remove,verification):
+        with self.lock:
+            with self.db.transaction() as c:
+                old=c.execute('SELECT * FROM integrations WHERE kind=?',(kind,)).fetchone()
+            unchanged=old and old['url']==url.rstrip('/') and secret is None
+            if remove or (unchanged and (not enabled or old['enabled'])):
+                if not unchanged:
+                    fail('integration_verification_required')
+                return self.configure(kind,url,enabled,mappings,None,remove,owner_verified=True),False
+            url,key,revision,_=self.draft(kind,url,secret)
+            try:
+                expiry,signature=verification.split('.',1)
+                expiry=int(expiry)
+                valid=expiry>=time.time() and hmac.compare_digest(signature,self.proof(kind,url,key,revision,expiry))
+            except (AttributeError,ValueError):
+                valid=False
+            if not valid:
+                fail('integration_verification_required')
+            result=self.configure(kind,url,enabled,mappings,secret,False,owner_verified=True)
+            return result,enabled
+
     def client(self,kind,cancellation=None):
         with self.db.transaction() as c:
             row=c.execute('SELECT * FROM integrations WHERE kind=?',(kind,)).fetchone()
         if not row or not row['enabled'] or not row['secret']:
             fail('integration_missing_prerequisites')
-        url=endpoint(row['url'],self.config.integration_endpoints)
+        url=endpoint(row['url'])
         prefix=kind+':'+url+':'
         try:
             raw=self.service.vault.cipher.decrypt(row['secret']).decode()
@@ -362,7 +418,7 @@ class Catalog:
             return [{'season':r[0],'items':r[1]} for r in c.execute('SELECT season,count(*) FROM media_items WHERE work_id=? AND available=1 AND season IS NOT NULL GROUP BY season ORDER BY season',(work,))]
 
     def item_view(self,c,row):
-        files=[{'id':r['id'],'state':r['state'],'metadata':decode(r['metadata']),'pair':decode(r['pair']),'subtitles':decode(r['subtitles']),'choices':{choice['language']:{'name':choice['name'],'digest':choice['digest']} for choice in c.execute('SELECT * FROM subtitle_choices WHERE file_id=?',(r['id'],))}} for r in c.execute('SELECT f.* FROM media_files f JOIN media_links l ON l.file_id=f.id WHERE l.item_id=? AND f.available=1 ORDER BY f.id',(row['id'],))]
+        files=[{'id':r['id'],'path':r['path'],'state':r['state'],'metadata':decode(r['metadata']),'pair':decode(r['pair']),'subtitles':decode(r['subtitles']),'choices':{choice['language']:{'name':choice['name'],'digest':choice['digest']} for choice in c.execute('SELECT * FROM subtitle_choices WHERE file_id=?',(r['id'],))}} for r in c.execute('SELECT f.* FROM media_files f JOIN media_links l ON l.file_id=f.id WHERE l.item_id=? AND f.available=1 ORDER BY f.id',(row['id'],))]
         work=c.execute('SELECT available FROM media_works WHERE id=?',(row['work_id'],)).fetchone()
         available=bool(row['available'] and work[0])
         state='media-unavailable' if not available or not files else 'ambiguous' if len(files)>1 else files[0]['state']

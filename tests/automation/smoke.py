@@ -15,7 +15,7 @@ from script_backend.api import create_app
 from script_backend.security import Config
 from tests.backend.smoke_runtime import request,stop
 from tests.automation.test_automation import MediaTransport
-from tests.engine.fixtures import FixtureHandler,MockTransport,srt
+from tests.engine.fixtures import FixtureHandler,MockTransport,srt,response
 
 
 def wait_for(fn,timeout=20):
@@ -61,7 +61,7 @@ def main():
             (media/(stem+'.mkv')).touch()
         endpoints=('http://sonarr:8989','http://radarr:7878')
         config=Config(root/'data',Fernet.generate_key().decode(),'smoke-owner-'+'x'*40,(media,),(media,),(),True,endpoints,'sonarr-'+'s'*40)
-        metadata=MediaTransport(); ai=MockTransport(FixtureHandler())
+        metadata=MediaTransport(); handler=FixtureHandler(); ai=MockTransport(lambda req,cancel: response({'data':[{'id':'fixture-model'}]}) if req.method=='GET' else handler(req,cancel))
         app,server,thread,port,startup_ms=start(config,metadata,ai)
         token=None
         originals={}
@@ -79,10 +79,13 @@ def main():
             wait_for(lambda:call('/automation/status')['watcher']=='native',10)
             assert call('/settings')['preferences']['mode']=='manual'
             for kind,url in zip(('sonarr','radarr'),endpoints):
-                call('/integrations/'+kind,'PUT',{'url':url,'secret':'synthetic-integration-key','mappings':[{'source':'/media','destination':str(media)}]})
+                draft={'url':url,'secret':'synthetic-integration-key'}
+                proof=call('/integrations/'+kind+'/connection-test','POST',{**draft,'authorized':True})['verification']
+                call('/integrations/'+kind,'PUT',{**draft,'verification':proof,'mappings':[{'source':'/media','destination':str(media)}]})
                 call('/integrations/'+kind+'/sync','POST',{})
-            call('/providers/fixture','PUT',{'kind':'openai','model':'fixture-model'})
-            call('/providers/fixture/credential','PUT',{'secret':'synthetic-ai-key'})
+            draft={'kind':'openai','model':'fixture-model','secret':'synthetic-ai-key'}
+            proof=call('/providers/fixture/connection-test','POST',draft)['verification']
+            call('/providers/fixture','PUT',{**draft,'verification':proof})
             call('/selection','PUT',{'provider_id':'fixture','model':'fixture-model'})
             call('/pricing/fixture?model=fixture-model','PUT',{'currency':'USD','source':'smoke fixture','effective_date':datetime.now(timezone.utc).date().isoformat(),'input_per_million':'1','output_per_million':'1','cached_per_million':'1','cache_write_per_million':'1'})
             call('/budget','PUT',{'currency':'USD','job':'2','monthly':'10'})
@@ -95,12 +98,12 @@ def main():
             en=create_subtitles(media,'Show','en','Synthetic show')
             _,manual_ready_ms=wait_for(lambda:call('/library/items/sonarr:item:10')['state']=='ready')
             originals.update({ar:ar.read_bytes(),en:en.read_bytes()})
-            assert call('/jobs')==[] and not ai.requests
+            assert call('/jobs')==[] and not any(req.method=='POST' for req in ai.requests)
             admitted=call('/automation/admit','POST',{'kind':'episode','item_ids':['sonarr:item:10'],'request_id':'smoke-manual','approved':True,'allow_paid':True})
             assert len(admitted['accepted'])==1,admitted
             job=admitted['accepted'][0]['job_id']
             wait_for(lambda:call('/jobs/'+job)['state']=='completed')
-            assert len(ai.requests)==1
+            assert sum(req.method=='POST' for req in ai.requests)==1
             call('/processing-mode','PUT',{'mode':'automatic','allow_paid':True})
             assert len(call('/jobs'))==1
             ar=create_subtitles(media,'Movie','ar','نص سينمائي اصطناعي')
@@ -108,7 +111,7 @@ def main():
             originals.update({ar:ar.read_bytes(),en:en.read_bytes()})
             _,auto_admit_ms=wait_for(lambda:len(call('/jobs'))==2)
             wait_for(lambda:all(j['state']=='completed' for j in call('/jobs')))
-            assert len(ai.requests)==2
+            assert sum(req.method=='POST' for req in ai.requests)==2
             wait_for(lambda:call('/library/items/radarr:item:1')['state']=='already-enhanced')
             metrics=call('/automation/status')
             assert metrics['watcher']=='native' and metrics['scheduler']['next_scan']==next_scan
@@ -122,7 +125,7 @@ def main():
                 working_set=round(int(subprocess.check_output(['powershell','-NoProfile','-Command',f'(Get-Process -Id {os.getpid()}).WorkingSet64'],text=True).strip())/1024/1024,1)
             print(json.dumps({'startup_ms':startup_ms,'native_watcher':metrics['watcher'],'periodic_minutes':300,'fallback_seconds':3600,
                               'arabic_detection_ms':arabic_ms,'manual_ready_ms':manual_ready_ms,'automatic_admission_ms':auto_admit_ms,
-                              'native_metrics':metrics['metrics'],'mock_ai_requests':len(ai.requests),'mock_metadata_requests':len(metadata.calls),
+                              'native_metrics':metrics['metrics'],'mock_ai_requests':sum(req.method=='POST' for req in ai.requests),'mock_metadata_requests':len(metadata.calls),
                               'idle_cpu_ms_over_2s':idle,'working_set_mib':working_set,'database_bytes':(config.directory/'script.sqlite3').stat().st_size}))
         finally:
             print(json.dumps({'shutdown_ms':stop(server,thread),'watcher_after_stop':app.state.automation.watcher.status}))
@@ -133,9 +136,9 @@ def main():
         try:
             wait_for(lambda:request(port,'/library/items/sonarr:item:12',token=token)[1].get('state')=='ready')
             assert len(request(port,'/jobs',token=token)[1])==2
-            assert len(ai.requests)==2
+            assert sum(req.method=='POST' for req in ai.requests)==2
             assert request(port,'/settings',token=token)[1]['preferences']['mode']=='automatic'
-            print(json.dumps({'restart_ms':restart_ms,'restart_backlog':'ready without inference','mock_ai_requests':len(ai.requests)}))
+            print(json.dumps({'restart_ms':restart_ms,'restart_backlog':'ready without inference','mock_ai_requests':sum(req.method=='POST' for req in ai.requests)}))
         finally:
             print(json.dumps({'restart_shutdown_ms':stop(server,thread),'watcher_after_stop':app.state.automation.watcher.status}))
 

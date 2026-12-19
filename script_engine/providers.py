@@ -89,6 +89,7 @@ class ConnectionCheck:
     discovery_available: bool
     selected_model_listed: bool | None
     authentication_verified: bool | None
+    discovered_models: tuple[str,...] = ()
 
 
 class Credentials(Protocol):
@@ -218,7 +219,7 @@ class BaseAdapter:
             raise
         selected=self.config.model
         if selected and self.config.kind==ProviderKind.GEMINI:selected=selected.removeprefix('models/')
-        return ConnectionCheck(True,True,None if selected is None else any(m.id==selected for m in models),True if self.config.kind not in (ProviderKind.CUSTOM,ProviderKind.OLLAMA) else None)
+        return ConnectionCheck(True,True,None if selected is None else any(m.id==selected for m in models),True if self.config.kind not in (ProviderKind.CUSTOM,ProviderKind.OLLAMA) else None,tuple(m.id for m in models[:100]))
 
     def _model(self):
         model=self.config.model

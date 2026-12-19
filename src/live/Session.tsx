@@ -57,6 +57,7 @@ export function SessionGate({children}:{children:ReactNode}){
   },[revision]);
   const submit=async(e:FormEvent)=>{
     e.preventDefault();
+    if(!password||[...password].length>128){setError('invalid_password');return}
     setBusy(true);setError('');
     try{
       if(view==='setup'){
@@ -87,8 +88,8 @@ export function SessionGate({children}:{children:ReactNode}){
         </>:<form className="auth-form" onSubmit={submit}>
           {setup&&<p className="muted">{t('Create the single SCRIPT owner account.')}</p>}
           <Input label={t('Username')} autoComplete="username" value={username} required maxLength={64} minLength={setup?3:undefined} pattern={setup?'[A-Za-z0-9_.-]{3,64}':undefined} onChange={e=>setUsername(e.target.value)}/>
-          <Input label={t('Password')} type="password" autoComplete={setup?'new-password':'current-password'} value={password} required maxLength={128} minLength={setup?12:undefined} hint={setup?t('Use at least 12 characters.'):undefined} onChange={e=>setPassword(e.target.value)}/>
-          {setup?<Input label={t('Confirm password')} type="password" value={confirmation} autoComplete="new-password" required minLength={12} maxLength={128} onChange={e=>setConfirmation(e.target.value)}/>:<label className="auth-check"><input type="checkbox" checked={remember} onChange={e=>setRemember(e.target.checked)}/>{t('Remember me')}</label>}
+          <Input label={t('Password')} type="password" autoComplete={setup?'new-password':'current-password'} value={password} required minLength={1} error={[...password].length>128?t("invalid_password"):undefined} hint={setup?t('Weak passwords are risky, especially outside a trusted local network.'):undefined} onChange={e=>setPassword(e.target.value)}/>
+          {setup?<Input label={t('Confirm password')} type="password" value={confirmation} autoComplete="new-password" required minLength={1} error={[...confirmation].length>128?t("invalid_password"):undefined} onChange={e=>setConfirmation(e.target.value)}/>:<label className="auth-check"><input type="checkbox" checked={remember} onChange={e=>setRemember(e.target.checked)}/>{t('Remember me')}</label>}
           <Button variant="primary" busy={busy} type="submit"><LogIn size={18}/>{t(setup?'Create account':'Sign in')}</Button>
         </form>}
       </div>

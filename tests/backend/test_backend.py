@@ -465,16 +465,22 @@ class BackendTests(TestCase):
             def call(method,path,**kwargs):
                 return client.request(method,url+path,headers=headers,**kwargs)
             self.assertEqual(call('GET','/settings').json()['active'],None)
-            self.assertEqual(call('PUT','/providers/fixture',json={'kind':'openai','model':'fixture-model'}).status_code,200)
-            self.assertEqual(call('PUT','/providers/fixture/credential',json={'secret':self.secret}).status_code,200)
+            draft={'kind':'openai','model':'fixture-model','secret':self.secret}
+            self.assertEqual(call('PUT','/providers/fixture',json=draft).status_code,400)
+            proof=call('POST','/providers/fixture/connection-test',json=draft).json()['verification']
+            self.assertEqual(call('GET','/providers').json(),[])
+            self.assertEqual(call('PUT','/providers/fixture',json={**draft,'model':'other','verification':proof}).status_code,400)
+            self.assertEqual(call('PUT','/providers/fixture',json={**draft,'verification':proof}).status_code,200)
             self.assertNotIn(self.secret,call('GET','/providers').text)
-            self.assertEqual(len(self.transport.requests),0)
+            self.assertEqual(len(self.transport.requests),1)
             self.assertEqual(call('POST','/providers/fixture/models').status_code,200)
             self.assertEqual(call('POST','/providers/fixture/connection-test').status_code,200)
-            self.assertEqual(len(self.transport.requests),2)
+            self.assertEqual(len(self.transport.requests),3)
             self.assertEqual(call('GET','/providers').json()[0]['connection_status'],'tested')
-            self.assertEqual(call('PUT','/providers/fixture/credential',json={'secret':'replacement-synthetic-key'}).status_code,200)
-            self.assertEqual(call('GET','/providers').json()[0]['connection_status'],'unverified')
+            draft['secret']='replacement-synthetic-key'
+            proof=call('POST','/providers/fixture/connection-test',json=draft).json()['verification']
+            self.assertEqual(call('PUT','/providers/fixture',json={**draft,'verification':proof}).status_code,200)
+            self.assertEqual(call('GET','/providers').json()[0]['connection_status'],'tested')
             result=call('POST','/jobs',json={'scope_id':'x','approved':True,'arabic_path':self.secret})
             self.assertEqual(result.status_code,422)
             self.assertNotIn(self.secret,result.text)

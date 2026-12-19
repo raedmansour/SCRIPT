@@ -32,7 +32,9 @@ def main():
             assert request(port,'/ready')[0]==200
             assert request(port,'/integrations')[0]==401
             token=request(port,'/auth/session','POST',{'owner_token':config.owner_token})[1]['token']
-            assert request(port,'/integrations/sonarr','PUT',{'url':url,'secret':'synthetic-smoke-key','mappings':[{'source':'/tv','destination':str(media)}]},token)[0]==200
+            draft={'url':url,'secret':'synthetic-smoke-key'}
+            proof=request(port,'/integrations/sonarr/connection-test','POST',{**draft,'authorized':True},token)[1]['verification']
+            assert request(port,'/integrations/sonarr','PUT',{**draft,'verification':proof,'mappings':[{'source':'/tv','destination':str(media)}]},token)[0]==200
             assert request(port,'/integrations/sonarr/sync','POST',{},token)[0]==200
             assert len(request(port,'/library/series',token=token)[1])==1
             assert request(port,'/jobs',token=token)[1]==[]

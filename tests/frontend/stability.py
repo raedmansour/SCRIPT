@@ -74,7 +74,7 @@ def main():
                 expect(page.get_by_role('alert')).to_be_visible()
                 server,thread=start()
                 page.get_by_role('button',name='Retry').click();dashboard()
-                evidence=ROOT/'docs/stage05.01-evidence';evidence.mkdir(exist_ok=True)
+                evidence=Path(os.environ.get('SCRIPT_TEST_EVIDENCE',str(ROOT/'docs/stage05.01-evidence')));evidence.mkdir(exist_ok=True)
                 page.screenshot(path=evidence/'en-desktop.png')
                 page.set_viewport_size({'width':390,'height':844})
                 page.wait_for_timeout(350);page.screenshot(path=evidence/'en-mobile.png')

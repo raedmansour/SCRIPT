@@ -151,3 +151,7 @@ The provider kinds are openai, deepseek, gemini, openrouter, openai-compatible a
 | subtitle.service and workspace.service | Retain existing service boundaries and replace simulated operations in Stage 05. |
 
 The approved V3.4 frontend, localization files and simulation are unchanged. The earlier preview uses fallback and automatic defaults and approximate costs. Integration must use the Stage 01/02 authorization, timing and accounting policies.
+
+## Stage 05.02 provider configuration update
+
+Provider `connection-test` accepts a proposed Provider body plus optional write-only secret. It resolves any saved credential only at its original kind/base and calls existing non-inference discovery/authentication endpoints. Successful evidence is signed and valid for five minutes. PUT `/providers/{id}` accepts verification and optional secret in one transaction, binding the test to the exact settings and prior credential reference. The legacy credential replacement PUT is superseded by this draft flow. DELETE credential and safe disable remain available offline. Selection uses the saved model. The backend retains the provider network policy, isolated vault and persistent checks; inference is explicitly unverified by these tests.

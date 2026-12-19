@@ -71,6 +71,11 @@ class Provider(StrictModel):
     enabled: bool = True
 
 
+class ProviderDraft(Provider):
+    secret: SecretStr|None=None
+    verification: str|None=Field(default=None,max_length=512)
+
+
 class ProviderView(Provider):
     id: str
     credential_present: bool

@@ -24,7 +24,7 @@ def fail(code):
 def validate(username, password):
     if not re.fullmatch(r'[A-Za-z0-9_.-]{3,64}', username):
         fail('invalid_username')
-    if not 12 <= len(password) <= 128 or not password.strip():
+    if not 1 <= len(password) <= 128:
         fail('invalid_password')
 
 

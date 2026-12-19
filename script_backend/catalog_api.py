@@ -1,6 +1,8 @@
 """Authenticated catalog API routes."""
 from typing import Literal
+from contextlib import nullcontext
 from fastapi import Query
+from script_engine.errors import EngineError
 from pydantic import Field, SecretStr
 from .contracts import StrictModel
 
@@ -18,6 +20,13 @@ class Integration(StrictModel):
     mappings: list[Mapping]=Field(default_factory=list,max_length=50)
     secret: SecretStr|None=None
     remove_credential: bool=False
+    verification: str|None=Field(default=None,max_length=100)
+
+
+class ConnectionDraft(StrictModel):
+    url: str=Field(max_length=500)
+    secret: SecretStr|None=None
+    authorized: bool=False
 
 
 class Preview(StrictModel):
@@ -34,17 +43,20 @@ def attach(router,catalog,automation=None):
 
     @router.put('/integrations/{kind}')
     def configure(kind:Kind,body:Integration):
-        if automation is not None:
-            with automation.lock:
-                result=catalog.configure(kind,body.url,body.enabled,[m.model_dump() for m in body.mappings],body.secret.get_secret_value() if body.secret else None,body.remove_credential)
+        with automation.lock if automation is not None else nullcontext():
+            result,initial=catalog.save_draft(kind,body.url,body.enabled,[m.model_dump() for m in body.mappings],body.secret.get_secret_value() if body.secret is not None else None,body.remove_credential,body.verification)
+            if initial:
+                try:
+                    catalog.sync(kind)
+                except EngineError:
+                    pass  # Configuration is saved; synchronization status records failure.
+            if automation is not None:
                 automation.discovery.refresh_index()
-                automation.wake.set()
-                return result
-        return catalog.configure(kind,body.url,body.enabled,[m.model_dump() for m in body.mappings],body.secret.get_secret_value() if body.secret else None,body.remove_credential)
+            return next(row for row in catalog.configuration() if row['kind']==kind)
 
     @router.post('/integrations/{kind}/connection-test')
-    def test(kind:Kind):
-        return catalog.test(kind)
+    def test(kind:Kind,body:ConnectionDraft):
+        return catalog.test_draft(kind,body.url,body.secret.get_secret_value() if body.secret is not None else None,body.authorized)
 
     @router.post('/integrations/{kind}/sync')
     def sync(kind:Kind):

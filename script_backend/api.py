@@ -13,7 +13,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.exceptions import HTTPException
 from script_engine.errors import EngineError, Cancellation
 from script_engine.accounting import Money
-from .contracts import Login, Preferences, Mode, Budget, Provider, ProviderView, Credential, Active, Price, BillingEvidence, Admission, Action, JobView, UsageView, ErrorEnvelope
+from .contracts import Login, Preferences, Mode, Budget, Provider, ProviderDraft, ProviderView, Credential, Active, Price, BillingEvidence, Admission, Action, JobView, UsageView, ErrorEnvelope
 from .db import encode, decode, now
 from .security import Config
 from .service import Service, fail
@@ -239,8 +239,8 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
     @protected.put('/auth/account')
     def change_account(request: Request,body: AccountChange,actor: Annotated[str,Depends(owner)]):
         accounts.change(actor,body.current_password.get_secret_value(),body.username,
-                        body.password.get_secret_value() if body.password else None,
-                        body.confirmation.get_secret_value() if body.confirmation else None)
+                        body.password.get_secret_value() if body.password is not None else None,
+                        body.confirmation.get_secret_value() if body.confirmation is not None else None)
         response=JSONResponse({'changed':True})
         response.delete_cookie(SESSION_COOKIE,path='/api/v1',httponly=True,samesite='strict',secure=request.url.scheme=='https')
         return response
@@ -273,12 +273,12 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
         return service.providers(offset,limit)
 
     @protected.put('/providers/{id}',response_model=ProviderView)
-    def put_provider(id: str,body: Provider):
-        return service.put_provider(id,body.model_dump(mode='json'))
+    def put_provider(id: str,body: ProviderDraft):
+        return service.save_provider_draft(id,body.model_dump(mode='json',exclude={'secret','verification'}),body.secret.get_secret_value() if body.secret is not None else None,body.verification)
 
     @protected.put('/providers/{id}/credential')
     def set_credential(id: str,body: Credential):
-        return service.credential(id,body.secret.get_secret_value())
+        fail('integration_verification_required')
 
     @protected.delete('/providers/{id}/credential')
     def remove_credential(id: str):
@@ -290,12 +290,14 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
         return {'items':[asdict(x) for x in values[offset:offset+limit]],'total':len(values)}
 
     @protected.post('/providers/{id}/connection-test')
-    def test_connection(id: str):
-        return service.test_provider(id,Cancellation())
+    def test_connection(id: str,body: ProviderDraft|None=None):
+        if body is None:
+            return service.test_provider(id,Cancellation())
+        return service.test_provider_draft(id,body.model_dump(mode='json',exclude={'secret','verification'}),body.secret.get_secret_value() if body.secret is not None else None,Cancellation())
 
     @protected.put('/selection')
     def selection(body: Active):
-        return service.select(body.provider_id,body.model)
+        return service.select(body.provider_id,body.model,require_verified_selection=True)
 
     @protected.delete('/selection')
     def deselect():

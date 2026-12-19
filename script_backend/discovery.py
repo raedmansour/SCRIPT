@@ -74,6 +74,8 @@ class Discovery:
         for row in rows:
             try:
                 local=mapped_candidate(row['path'],decode(row['mappings']))
+                if not any(local.is_relative_to(root.absolute()) for root in self.service.config.input_roots):
+                    continue
                 parent=local.parent
                 index.setdefault(normalized(parent),set()).add(row['id'])
                 names.setdefault(normalized(parent),set()).add(local.name.casefold())

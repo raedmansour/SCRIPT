@@ -5,6 +5,11 @@ from pathlib import Path
 from uuid import uuid4
 import os
 import re
+import secrets
+import hmac
+import hashlib
+import base64
+import time
 
 from script_engine import ProviderConfig, ProviderKind, ProviderRegistry, Selection, EngineError, ErrorCode
 from script_engine.contracts import EngineOptions, ScopeKind, TimingStrategy
@@ -54,6 +59,7 @@ class Service:
         self.vault = Vault(self.db, config.encryption_key)
         self.sessions = Sessions(self.db, config.owner_token)
         self.ledger = DurableLedger(self.db, self.vault.cipher)
+        self.verification_key=secrets.token_bytes(32)
         self.transport_factory = transport_factory or (lambda provider: guarded_transport(provider, config.allowed_endpoints))
 
     def initialize(self):
@@ -174,6 +180,7 @@ class Service:
         error=None
         try:
             evidence=asdict(adapter.test_connection(cancellation))
+            evidence.pop('discovered_models',None)
         except EngineError as exc:
             error=exc
         with self.db.transaction(True) as connection:
@@ -184,6 +191,64 @@ class Service:
         if error is not None:
             raise error
         return evidence
+
+    def provider_draft(self,connection,id,values,secret):
+        old_row=connection.execute('SELECT config FROM providers WHERE id=?',(id,)).fetchone()
+        old=provider_config(decode(old_row[0])) if old_row else None
+        config=provider_config({'id':id,**{k:v for k,v in values.items() if k!='enabled'}})
+        if old and (old.kind,old.endpoint)==(config.kind,config.endpoint):
+            config=replace(config,credential_ref=old.credential_ref)
+        if secret is not None:
+            if not 1<=len(secret)<=4000 or any(not 32<ord(c)<127 for c in secret):
+                fail()
+            config=replace(config,credential_ref='draft')
+        validate_endpoint(config,self.config.allowed_endpoints)
+        return config,old,old_row[0] if old_row else ''
+
+    def provider_proof(self,config,secret,revision,expiry,evidence):
+        return hmac.new(self.verification_key,encode([asdict(config),secret,revision,expiry,evidence]).encode(),hashlib.sha256).hexdigest()
+
+    def test_provider_draft(self,id,values,secret,cancellation):
+        with self.db.transaction() as connection:
+            config,_,revision=self.provider_draft(connection,id,values,secret)
+        vault=self.vault
+        class DraftCredentials:
+            def resolve(self,reference):
+                return secret if reference=='draft' else vault.resolve(reference)
+        adapter=ProviderRegistry([config],DraftCredentials(),self.transport_factory(config)).adapter(Selection(id))
+        evidence=asdict(adapter.test_connection(cancellation))
+        models=evidence.pop('discovered_models')
+        expiry=int(time.time())+300
+        payload=base64.urlsafe_b64encode(encode(evidence).encode()).decode()
+        proof=self.provider_proof(config,secret,revision,expiry,payload)
+        return {**evidence,'discovered_models':models,'verification':f'{expiry}.{payload}.{proof}' if evidence['selected_model_listed'] is not False else None}
+
+    def save_provider_draft(self,id,values,secret,verification):
+        enabled=values['enabled']
+        with self.db.transaction(True) as connection:
+            config,old,revision=self.provider_draft(connection,id,values,secret)
+            evidence=None
+            if verification or config!=old or secret is not None or enabled and not connection.execute('SELECT 1 FROM providers WHERE id=? AND enabled=1',(id,)).fetchone():
+                try:
+                    expiry,payload,signature=verification.split('.',2)
+                    expiry=int(expiry)
+                    valid=expiry>=time.time() and hmac.compare_digest(signature,self.provider_proof(config,secret,revision,expiry,payload))
+                    if valid:
+                        evidence=decode(base64.urlsafe_b64decode(payload))
+                except (AttributeError,ValueError):
+                    valid=False
+                if not valid:
+                    fail('integration_verification_required')
+            if secret is not None:
+                connection.execute('INSERT OR IGNORE INTO providers VALUES (?,?,?)',(id,encode(asdict(replace(config,credential_ref=None))),int(enabled)))
+                config=replace(config,credential_ref=self.vault.add(connection,id,secret))
+            connection.execute('INSERT INTO providers VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET config=excluded.config,enabled=excluded.enabled',(id,encode(asdict(config)),int(enabled)))
+            if evidence is not None:
+                connection.execute('INSERT INTO provider_checks VALUES (?,?,?,?,?) ON CONFLICT(provider_id) DO UPDATE SET configuration=excluded.configuration,checked_at=excluded.checked_at,evidence=excluded.evidence,error=NULL',(id,fingerprint(asdict(config)),now(),encode(evidence),None))
+            active=setting(connection,'active')
+            if active and active['provider_id']==id and (not enabled or active['model']!=config.model):
+                save_setting(connection,'active',None)
+            return self.public_provider(connection,config,enabled)
 
     def put_provider(self, id, values):
         enabled = values.pop('enabled')
@@ -214,9 +279,12 @@ class Service:
             connection.execute('UPDATE providers SET config=? WHERE id=?',(encode(asdict(config)),id))
             return {'credential_present':ref is not None}
 
-    def select(self, id, model):
+    def select(self, id, model, *, require_verified_selection=False):
         with self.db.transaction(True) as connection:
-            config = replace(self.get_provider(connection,id,enabled=True),model=model)
+            saved=self.get_provider(connection,id,enabled=True)
+            if require_verified_selection and saved.model!=model:
+                fail('integration_verification_required')
+            config = replace(saved,model=model)
             adapter = ProviderRegistry([config],self.vault,self.transport_factory(config)).adapter(Selection(id))
             adapter._model()  # Stage 01 validation, no network operation.
             connection.execute('UPDATE providers SET config=? WHERE id=?',(encode(asdict(config)),id))

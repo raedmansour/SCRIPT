@@ -55,7 +55,7 @@ class AccountTests(TestCase):
             self.assertTrue(c.get('/api/v1/auth/status').json()['setup_available'])
             self.assertEqual(self.setup_owner(c,headers={}).status_code,403)
             self.assertEqual(self.setup_owner(c,username='a').status_code,400)
-            self.assertEqual(self.setup_owner(c,password='short').status_code,400)
+            self.assertEqual(self.setup_owner(c,password='').status_code,400)
             self.assertEqual(c.post('/api/v1/auth/setup',headers=HEADERS,json={'username':'owner','password':PASSWORD,'confirmation':OTHER}).status_code,400)
             self.assertEqual(self.setup_owner(c).status_code,201)
             self.assertFalse(c.get('/api/v1/auth/status').json()['setup_available'])
@@ -66,6 +66,17 @@ class AccountTests(TestCase):
                 self.assertTrue(row['password_hash'].startswith('$argon2id$'))
                 self.assertNotIn(PASSWORD,row['password_hash'])
                 self.assertEqual(row['username'],'owner')
+
+    def test_one_character_password(self):
+        with self.client() as c:
+            self.assertEqual(self.setup_owner(c,password='x').status_code,201)
+            self.assert_login(c,password='x',remember=True)
+            self.assertEqual(c.put('/api/v1/auth/account',headers=HEADERS,json={'current_password':'x','username':'different','password':'','confirmation':''}).status_code,400)
+            self.assertEqual(c.put('/api/v1/auth/account',headers=HEADERS,json={'current_password':'x','password':'y','confirmation':'y'}).status_code,200)
+            self.assert_login(c,password='y')
+        recover_account(self.config.directory,'owner','z','z')
+        with self.client() as c:
+            self.assert_login(c,password='z')
 
     def test_concurrent_setup(self):
         with self.client() as c:

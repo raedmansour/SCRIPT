@@ -28,11 +28,11 @@ export function AccountSettings(){
         {account.data&&<p>{t('Current username')}: <bdi>{account.data.username}</bdi></p>}
         <Input label={t('New username')} value={username} autoComplete="off" onChange={e=>setUsername(e.target.value)}/>
         <Input label={t('Current password')} type="password" value={current} autoComplete="current-password" onChange={e=>setCurrent(e.target.value)}/>
-        <Input label={t('New password')} type="password" value={password} autoComplete="new-password" onChange={e=>setPassword(e.target.value)}/>
-        <Input label={t('Confirm password')} type="password" value={confirmation} autoComplete="new-password" onChange={e=>setConfirmation(e.target.value)}/>
+        <Input label={t('New password')} type="password" error={[...password].length>128?t("invalid_password"):undefined} hint={t("Weak passwords are risky, especially outside a trusted local network.")} value={password} autoComplete="new-password" onChange={e=>setPassword(e.target.value)}/>
+        <Input label={t('Confirm password')} type="password" error={[...confirmation].length>128?t("invalid_password"):undefined} value={confirmation} autoComplete="new-password" onChange={e=>setConfirmation(e.target.value)}/>
         <p className="muted">{t('Account changes sign out all existing sessions.')}</p>
         <div className="heading-actions">
-          <Button variant="primary" busy={action.busy} disabled={!current||(!username&&!password)||password!==confirmation} onClick={change}>{t('Save account changes')}</Button>
+          <Button variant="primary" busy={action.busy} disabled={!current||[...current].length>128||[...password].length>128||(!username&&!password)||password!==confirmation} onClick={change}>{t('Save account changes')}</Button>
           <Button busy={action.busy} onClick={()=>action.run(logout)}>{t('Sign out')}</Button>
         </div>
         <ActionNotice {...action}/>
