@@ -118,10 +118,8 @@ class CatalogAdmission:
             old=self.existing(connection,id,digest)
             if old is not None:
                 return old
-            if not request['approved'] or not self.service.config.inference_enabled:
+            if not self.service.config.inference_enabled:
                 fail(ErrorCode.UNAUTHORIZED)
-            if request.get('direct') and request['kind'] not in ('episode','movie'):
-                fail('invalid_scope')
             files,result=self.files(connection,request)
             pairs={}
             for file_id,item_ids in files.items():
@@ -139,7 +137,7 @@ class CatalogAdmission:
                 scope_id='scope-'+fingerprint(id)
                 self.service.register_scope_data(connection,scope_id,request['kind'],list(pairs))
                 try:
-                    admission=self.service.admit_transaction(connection,scope_id,actor=actor,approved=True,allow_paid=request['allow_paid'],reprocess=request['reprocess'],acknowledge_unmatched=request['acknowledge_unmatched'] or (request.get('direct',False) and setting(connection,'preferences')['timing']=='arabic-authoritative'),partial=True,direct=request.get('direct',False))
+                    admission=self.service.admit_transaction(connection,scope_id,actor=actor,approved=True,allow_paid=True,reprocess=request['reprocess'],acknowledge_unmatched=request['acknowledge_unmatched'] or setting(connection,'preferences')['timing']=='arabic-authoritative',partial=True,direct=True)
                     for group in ('accepted','blocked','skipped'):
                         for item in admission[group]:
                             result[group].append({**item,**pairs[item['pair_id']]})
@@ -171,7 +169,7 @@ class CatalogAdmission:
             pair_id=self.service.register_pair_data(connection,paired['id'],verified)
             scope='scope-'+fingerprint(key)
             self.service.register_scope_data(connection,scope,verified['media_kind'],[pair_id])
-            outcome=self.service.admit_transaction(connection,scope,actor='automatic-policy',approved=True,allow_paid=policy['allow_paid'],automatic=True,partial=True)
+            outcome=self.service.admit_transaction(connection,scope,actor='automatic-policy',approved=True,allow_paid=policy['allow_paid'],acknowledge_unmatched=setting(connection,'preferences')['timing']=='arabic-authoritative',automatic=True,partial=True)
             for group in ('accepted','skipped','blocked'):
                 result[group].extend(outcome[group])
         except EngineError as exc:

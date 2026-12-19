@@ -152,18 +152,24 @@ class AutomationTests(TestCase):
     def test_direct_authorization_cost_and_pending_monitor_hold(self):
         self.ready('Show');self.sync();self.price()
         self.service.set_budget({'currency':'USD','job':'2','monthly':'10'})
-        scope=self.request('direct-blocked',direct=True,allow_paid=False)
-        self.assertEqual(self.admit(scope)['blocked'][0]['code'],'manual_authorization_required')
-        self.assertFalse(self.ai.requests)
-        self.service.authorize_manual(True)
-        self.assertTrue(self.service.settings()['manual_processing_authorized'])
+        scope=self.request('direct',direct=True,approved=False,allow_paid=False)
         self.assertIsNotNone(self.automation.preview(scope)['estimates'][0]['estimated_cost'])
-        result=self.admit(self.request('direct-authorized',direct=True,allow_paid=False))
+        result=self.admit(scope)
         self.assertEqual(len(result['accepted']),1)
         job=result['accepted'][0]['job_id']
         self.assertEqual(self.manager.claim(),job)
         self.manager.run(job)
         self.assertEqual(self.manager.get(job)['state'],'completed')
+        initial_receipt=self.manager.get(job)['receipt']['path']
+        repeat=self.admit(self.request('explicit-reprocess',reprocess=True,approved=False,allow_paid=False))
+        self.assertEqual(len(repeat['accepted']),1)
+        new_id=repeat['accepted'][0]['job_id']
+        duplicate=self.admit(self.request('explicit-duplicate',reprocess=True,approved=False,allow_paid=False))
+        self.assertFalse(duplicate['accepted'])
+        self.assertEqual(self.manager.claim(),new_id)
+        self.manager.run(new_id)
+        self.assertEqual(self.manager.get(new_id)['state'],'completed')
+        self.assertNotEqual(self.manager.get(new_id)['receipt']['path'],initial_receipt)
         sent=len(self.ai.requests)
         self.assertGreater(sent,0)
         self.automatic()
@@ -175,6 +181,25 @@ class AutomationTests(TestCase):
         self.assertIsNone(self.manager.claim())
         self.assertEqual(self.manager.get(automatic[0]['id'])['state'],'awaiting-authorization')
         self.assertEqual(len(self.ai.requests),sent)
+
+    def test_library_download_visibility_independent_of_monitoring(self):
+        self.transport.new=True
+        self.ready('Show');self.sync()
+        series=self.catalog.works('sonarr',0,50)
+        self.assertEqual([w['id'] for w in series],['sonarr:1'])
+        self.assertEqual(len(self.catalog.works('radarr',0,50)),1)
+        self.catalog.monitor('sonarr:1',False)
+        self.assertEqual(len(self.catalog.works('sonarr',0,50,status='unmonitored')),1)
+        self.assertEqual(len(self.catalog.works('sonarr',0,50,status='monitored')),0)
+        self.assertEqual(len(self.catalog.works('sonarr',0,50,status='incomplete')),1)
+        self.assertEqual(len(self.catalog.works('sonarr',0,50,status='missing')),1)
+        (self.media/'Second.mkv').unlink()
+        self.observe('sonarr:file:21',origin='manual')
+        self.assertEqual([r['season'] for r in self.catalog.seasons('sonarr:1')],[1])
+        self.assertEqual(len(self.catalog.items('sonarr:1',None,0,50)),2)
+        (self.media/'New.mkv').touch()
+        self.observe('sonarr:file:22',origin='manual')
+        self.assertEqual(len(self.catalog.works('sonarr',0,50)),2)
 
     def close(self):
         self.automation.close()

@@ -823,5 +823,6 @@
   "Historical AI Review": "مراجعة الذكاء الاصطناعي السابقة",
   "Processing duration (seconds)": "مدة المعالجة (ثوانٍ)",
   "Clearing history hides entries and preserves usage and subtitle files.": "يخفي مسح السجل العناصر ويحافظ على سجلات الاستخدام وملفات الترجمة.",
-  "Estimates exclude retries. Budget checks apply at admission and dispatch.": "لا تشمل التقديرات إعادة المحاولة. تُفحص الميزانية عند القبول والتنفيذ."
+  "Estimates exclude retries. Budget checks apply at admission and dispatch.": "لا تشمل التقديرات إعادة المحاولة. تُفحص الميزانية عند القبول والتنفيذ.",
+  "Monitoring": "المراقبة"
 }

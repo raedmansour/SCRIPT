@@ -25,7 +25,7 @@ from .db import Database, decode, encode, now, setting, save_setting
 from .files import checked_path, file_hash, verify_pair, publication_unresolved
 from .ledger import DurableLedger, budget, pricing
 from .security import Vault, Sessions, validate_endpoint, guarded_transport
-from .automation_policy import execution_options, current_price, policy_valid, manual_policy_valid
+from .automation_policy import execution_options, current_price, policy_valid
 
 
 def fail(code=ErrorCode.CONFIGURATION):
@@ -122,7 +122,7 @@ class Service:
 
     def settings(self):
         with self.db.transaction() as connection:
-            return {name: setting(connection, name) for name in ('preferences','budget','active','automatic')} | {'manual_processing_authorized': manual_policy_valid(connection)}
+            return {name: setting(connection, name) for name in ('preferences','budget','active','automatic')}
 
     def preferences(self, data, *, connection=None):
         EngineOptions(timing=TimingStrategy(data['timing']), suffix=data['suffix'], review=False, max_requests=data['max_requests'],batch_size=data['batch_size'],context_cues=data['context_cues'])
@@ -132,12 +132,6 @@ class Service:
             old = setting(connection, 'preferences')
             save_setting(connection, 'preferences', {**data, 'review':False, 'mode': old['mode']})
             connection.execute('INSERT OR IGNORE INTO output_suffixes VALUES (?)',(data['suffix'].lower(),))
-
-    def authorize_manual(self, enabled):
-        with self.db.transaction(True) as connection:
-            policy=self.automatic_configuration(connection,True,False) if enabled else None
-            save_setting(connection,'manual_processing_authorization',policy)
-        return self.settings()
 
     def mode(self, mode, allow_paid=False, acknowledge_unlimited=False, *, expected_revision=None):
         if mode not in ('manual','automatic'):
@@ -468,8 +462,6 @@ class Service:
         if not scope or not active:
             fail('missing_prerequisites')
         provider = replace(self.get_provider(connection,active['provider_id'],enabled=True),model=active['model'])
-        if direct and provider.metered and not manual_policy_valid(connection):
-            fail('manual_authorization_required')
         if provider.metered and not allow_paid and not direct:
             fail(ErrorCode.UNAUTHORIZED)
         if provider.kind not in (ProviderKind.OLLAMA,ProviderKind.CUSTOM) and not provider.credential_ref:

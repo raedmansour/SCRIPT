@@ -385,7 +385,7 @@ class Catalog:
         return len(items)
 
     @staticmethod
-    def summaries(connection,work_id=None):
+    def summaries(connection,work_id=None,library=False):
         """Classify each inventory file once, even when linked to multiple episodes."""
         return connection.execute("""
             WITH active_links AS (
@@ -406,13 +406,14 @@ class Catalog:
               LEFT JOIN eligible_links e ON e.file_id=f.id
               LEFT JOIN discovery_files d ON d.file_id=f.id
               WHERE f.available=1
-                AND NOT EXISTS (
+                AND (?=0 OR (f.state NOT IN ('media-unavailable','path-mapping-required','trusted-library-root-required','unsafe-media-path')))
+                AND (?=1 OR NOT EXISTS (
                   SELECT 1 FROM media_links l JOIN media_items i ON i.id=l.item_id AND i.available=1
                   WHERE l.file_id=f.id AND (
                     EXISTS (SELECT 1 FROM settings s WHERE s.name='monitor:'||i.work_id AND s.value='false')
                     OR (i.season IS NOT NULL AND EXISTS (SELECT 1 FROM settings s WHERE s.name IN ('monitor:'||i.work_id||':season:'||i.season,'monitor:'||i.id) AND s.value='false'))
                   )
-                )
+                ))
             )
             SELECT w.id,w.service,w.available,w.metadata,count(m.id) AS total,
               count(m.id) AS media_files,
@@ -424,7 +425,7 @@ class Catalog:
               sum(CASE WHEN m.state IN ('media-unavailable','path-mapping-required','trusted-library-root-required','unsafe-media-path') THEN 1 ELSE 0 END) AS inaccessible
             FROM media_works w LEFT JOIN inventory m ON m.work_id=w.id
             WHERE (? IS NULL OR w.id=?) GROUP BY w.id
-        """,(work_id,work_id)).fetchall()
+        """,(library,library,work_id,work_id)).fetchall()
 
     def overview(self):
         with self.db.transaction() as c:
@@ -434,14 +435,15 @@ class Catalog:
     def works(self,kind,offset,limit,query='',sort='library',status='all'):
         with self.db.transaction() as c:
             rows=[]
-            for r in self.summaries(c):
-                if r['service']!=kind:continue
+            for r in self.summaries(c,library=True):
+                if r['service']!=kind or not r['available'] or not r['total']:continue
                 meta=decode(r['metadata']); meta['monitored']=preference(c,r['id']); summary={k:r[k] or 0 for k in ('total','media_files','ready','remaining','enhanced','missing','unavailable','inaccessible')}
                 if query.casefold() not in str(meta.get('title','')).casefold():continue
                 if status=='completed' and not (summary['total'] and summary['enhanced']==summary['total']):continue
                 if status=='incomplete' and (not summary['total'] or summary['enhanced']==summary['total']):continue
                 if status=='missing' and not summary['missing']:continue
                 if status=='unmonitored' and meta.get('monitored') is not False:continue
+                if status=='monitored' and meta.get('monitored') is False:continue
                 rows.append({'id':r['id'],'available':bool(r['available']),'metadata':meta,'summary':summary})
             if sort=='title':rows.sort(key=lambda r:str(r['metadata'].get('title','')).casefold())
             elif sort=='year':rows.sort(key=lambda r:r['metadata'].get('year') or 0,reverse=True)
@@ -474,7 +476,7 @@ class Catalog:
 
     def work(self,id):
         with self.db.transaction() as c:
-            row=next(iter(self.summaries(c,id)),None)
+            row=next(iter(self.summaries(c,id,library=True)),None)
             if not row:
                 fail('not_found')
             meta=decode(row['metadata']); meta['monitored']=preference(c,id)
@@ -524,7 +526,7 @@ class Catalog:
                 JOIN (SELECT l.item_id,count(*) AS file_count,max(m.state) AS state,
                     max(CASE WHEN d.file_id IS NULL OR d.pending_signature IS NOT NULL THEN 1 ELSE 0 END) AS pending
                     FROM media_links l JOIN media_files m ON m.id=l.file_id AND m.available=1
-                    LEFT JOIN discovery_files d ON d.file_id=m.id GROUP BY l.item_id) f ON f.item_id=i.id
+                    LEFT JOIN discovery_files d ON d.file_id=m.id WHERE m.state NOT IN ('media-unavailable','path-mapping-required','trusted-library-root-required','unsafe-media-path') GROUP BY l.item_id) f ON f.item_id=i.id
                 WHERE i.work_id=? AND i.available=1 AND i.season IS NOT NULL
                 GROUP BY i.season ORDER BY i.season=0,i.season
             """,(work,))]
@@ -547,7 +549,7 @@ class Catalog:
 
     def items(self,work,season,offset,limit):
         with self.db.transaction() as c:
-            return [self.item_view(c,r,include_job=True) for r in c.execute("SELECT i.* FROM media_items i WHERE i.work_id=? AND i.available=1 AND (? IS NULL OR i.season=?) AND EXISTS (SELECT 1 FROM media_links l JOIN media_files f ON f.id=l.file_id AND f.available=1 WHERE l.item_id=i.id) ORDER BY i.season=0,i.season,json_extract(i.metadata,'$.episodeNumber'),i.id LIMIT ? OFFSET ?",(work,season,season,limit,offset))]
+            return [self.item_view(c,r,include_job=True) for r in c.execute("SELECT i.* FROM media_items i WHERE i.work_id=? AND i.available=1 AND (? IS NULL OR i.season=?) AND EXISTS (SELECT 1 FROM media_links l JOIN media_files f ON f.id=l.file_id AND f.available=1 WHERE l.item_id=i.id AND f.state NOT IN ('media-unavailable','path-mapping-required','trusted-library-root-required','unsafe-media-path')) ORDER BY i.season=0,i.season,json_extract(i.metadata,'$.episodeNumber'),i.id LIMIT ? OFFSET ?",(work,season,season,limit,offset))]
 
     def detail(self,id):
         with self.db.transaction() as c:

@@ -983,3 +983,10 @@ html[dir=rtl] .live-detail-hero{background-image:linear-gradient(270deg,var(--ca
   .history-row .grow { flex-basis:calc(100% - 55px); }
   .history-row .event-time { margin-inline-start:43px; }
 }
+.library-card-wrap{position:relative;min-width:0}
+.library-card-wrap > .monitor-bookmark{position:absolute;inset-inline-start:8px;top:8px;z-index:1;background:#101722e8;border:1px solid #52647e;border-radius:5px;color:#e1e8f4;min-width:28px;min-height:28px}
+.library-card-wrap > .monitor-bookmark.monitored{color:var(--accent)}
+.media-list .library-card-wrap > .monitor-bookmark{inset-inline-start:auto;inset-inline-end:10px;top:50%;transform:translateY(-50%)}
+.media-list .library-card-wrap .media-info{padding-inline-end:42px}
+.detail-title-monitor{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.detail-title-monitor .monitor-bookmark{border:1px solid var(--border);border-radius:6px;padding:7px}

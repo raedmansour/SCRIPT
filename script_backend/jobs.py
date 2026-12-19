@@ -14,7 +14,7 @@ from .db import decode, encode, now, setting
 from .files import verify_pair, JournaledOutput, recover_receipt, publication_unresolved
 from .ledger import budget, pricing
 from .service import fail, provider_config, transition, record_authorization
-from .automation_policy import policy_valid, manual_policy_valid
+from .automation_policy import policy_valid
 from .monitoring import file_monitored
 from script_engine.pipeline import PROMPT_VERSION
 
@@ -140,9 +140,6 @@ class JobManager:
                 if self.legacy_incompatible(connection,row):
                     transition(connection,row['id'],'blocked-prerequisites','legacy_pipeline_retired')
                     continue
-                if snap.get('direct') and snap['provider']['metered'] and not manual_policy_valid(connection,snap):
-                    transition(connection,row['id'],'awaiting-authorization','manual_authorization_required')
-                    continue
                 if auth['mode']=='automatic' and snap['pair'].get('catalog_file_id') and not file_monitored(connection,snap['pair']['catalog_file_id']):
                     transition(connection,row['id'],'awaiting-authorization','unmonitored')
                     continue
@@ -256,9 +253,6 @@ class JobManager:
                         state='awaiting-authorization'
                     elif command=='pause' or self.stop.is_set():
                         state='paused' if command=='pause' else 'interrupted'
-                    elif snapshot.get('direct') and snapshot['provider']['metered'] and not manual_policy_valid(connection,snapshot):
-                        state='awaiting-authorization'
-                        code='manual_authorization_required'
                     elif code=='unmonitored' or (auth['mode']=='automatic' and snapshot['pair'].get('catalog_file_id') and not file_monitored(connection,snapshot['pair']['catalog_file_id']) and not connection.execute('SELECT 1 FROM usage WHERE job_id=? AND record IS NOT NULL',(id,)).fetchone()):
                         state='awaiting-authorization'
                     elif code in ('budget','request_limit'):

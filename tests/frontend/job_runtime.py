@@ -73,15 +73,12 @@ def main():
                 expect(row.get_by_role('button',name='Details')).to_be_visible()
                 row.get_by_role('button',name='Details').click()
                 expect(row.get_by_text('Request retries:',exact=False)).to_be_visible()
-                row.get_by_role('button',name='Retry',exact=True).click()
-                dialog=page.get_by_role('dialog')
-                expect(dialog).to_be_visible()
                 before=len(transport.requests)
                 with page.expect_response(lambda r:r.url.endswith(f'/jobs/{failed}/retry')) as result:
-                    dialog.get_by_role('button',name='Retry',exact=True).click()
+                    row.get_by_role('button',name='Retry',exact=True).click()
                 assert result.value.status==200,result.value.text()
                 assert result.value.json()['state']=='queued'
-                expect(dialog).not_to_be_visible()
+                expect(page.get_by_role('dialog')).to_have_count(0)
                 expect(page.locator('.nav-badge')).to_have_text('1')
                 assert len(transport.requests)==before
                 browser.close()

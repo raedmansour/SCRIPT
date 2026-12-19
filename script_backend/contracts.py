@@ -130,7 +130,7 @@ class BillingEvidence(StrictModel):
 
 class Admission(StrictModel):
     scope_id: str = Field(min_length=1,max_length=120)
-    approved: bool
+    approved: bool = True
     allow_paid: bool = False
     reprocess: bool = False
     acknowledge_unmatched: bool = False

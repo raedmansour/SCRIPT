@@ -1,5 +1,5 @@
-import {useState} from 'react';
-import {Link,useParams} from 'react-router-dom';
+import {useState,useEffect,useLayoutEffect,useRef} from 'react';
+import {Link,useParams,useOutletContext} from 'react-router-dom';
 import {Tv,Clapperboard,LayoutDashboard,RefreshCw,History,ListOrdered,Subtitles,Sparkles,ArrowLeft,ArrowUpRight,CheckCircle2,Clock,Bookmark,FileText,Wallet,Plug} from 'lucide-react';
 import {useI18n} from '../i18n';
 import {PageHeader} from '../components/layout/PageHeader';
@@ -7,13 +7,12 @@ import {Button} from '../components/ui/Button';
 import {Panel} from '../components/ui/Panel';
 import {Poster} from '../components/media/Poster';
 import {SearchInput} from '../components/ui/Input';
-import {Select} from '../components/ui/Select';
 import {useIncremental} from '../hooks/useIncremental';
 import {useRemote} from '../hooks/useRemote';
 import {backend} from '../services/backend.service';
 import type {Work,Scope,Item,MediaFile} from '../types/backend';
 import type {Media} from '../types/media';
-import {ScopeDialog} from './ScopeDialog';
+import type {LibraryPresentation} from './Layout';
 import {Notice,useAction} from './common';
 import {ApiError} from '../services/api';
 import {JobList} from './Activity';
@@ -87,27 +86,41 @@ export function Dashboard(){
 }
 export function Library({kind}:{kind:'series'|'movies'}){
   const {t}=useI18n();
-  const [query,setQuery]=useState(''),[sort,setSort]=useState('library'),[filter,setFilter]=useState('all'),[view,setView]=useState('Grid'),[size,setSize]=useState('Medium');
-  const data=useIncremental(offset=>backend.works(kind,offset,query,sort,filter),[kind,query,sort,filter].join('|'));
+  const saved=useOutletContext<{libraries:Record<'series'|'movies',LibraryPresentation>}>().libraries[kind];
+  const [query,setQuery]=useState(saved.query),[sort,setSort]=useState(saved.sort),[filter,setFilter]=useState(saved.filter),[view,setView]=useState(saved.view);
+  const restore=useRef({scroll:saved.scroll,count:saved.loaded,pending:true});
+  const data=useIncremental(offset=>backend.works(kind,offset,query,sort,filter),[kind,query,sort,filter].join('|'),0,restore.current.count);
   const action=useAction(data.refresh);
-  const change=(fn:(s:string)=>void)=>(v:string)=>{fn(v)};
+  const change=(fn:(s:string)=>void)=>(v:string)=>{restore.current={scroll:0,count:0,pending:false};saved.scroll=0;saved.loaded=0;void window.scrollTo(0,0);fn(v)};
+  useLayoutEffect(()=>{Object.assign(saved,{query,sort,filter,view});},[query,sort,filter,view,saved]);
+  useLayoutEffect(()=>{
+    if(!data.data)return;
+    if(restore.current.pending&&(data.data.length>=restore.current.count||!data.more)){
+      void window.scrollTo(0,restore.current.scroll);restore.current.pending=false;
+    }
+    if(!restore.current.pending)saved.loaded=data.data.length;
+  },[data.data,data.more,saved]);
+  useEffect(()=>{
+    const remember=()=>{if(!restore.current.pending)saved.scroll=window.scrollY};
+    window.addEventListener('scroll',remember,{passive:true});
+    return()=>window.removeEventListener('scroll',remember);
+  },[saved]);
   return <>
     <PageHeader title={t(kind==='series'?'TV Shows':'Movies')} icon={kind==='series'?Tv:Clapperboard} action={<Button busy={action.busy} onClick={()=>action.run(backend.refreshLibrary,'Library refreshed','Refreshing library...')}><RefreshCw size={17}/>{t('Refresh library')}</Button>}/>
     <div className="library-toolbar">
       <SearchInput value={query} onChange={change(setQuery)} placeholder={t('Search')}/>
       <div className="segmented">{['Grid','List'].map(v=><button className={v===view?'selected':''} onClick={()=>setView(v)} key={v}>{t(v)}</button>)}</div>
-      {view==='Grid'&&<Select label={t('Poster size')} value={size} onChange={setSize} options={['Small','Medium','Large']}/>}
       <select aria-label={t('Sort library')} value={sort} onChange={e=>change(setSort)(e.target.value)}>{[['library','Library order'],['title','Title A–Z'],['year','Release year'],['completion','Completion']].map(([v,l])=><option value={v} key={v}>{t(l)}</option>)}</select>
-      <select aria-label={t('Filter status')} value={filter} onChange={e=>change(setFilter)(e.target.value)}>{[['all','All statuses'],['completed','Completed'],['incomplete','Incomplete'],['missing','Missing subtitles'],['unmonitored','Unmonitored']].map(([v,l])=><option value={v} key={v}>{t(l)}</option>)}</select>
+      <select aria-label={t('Filter status')} value={filter} onChange={e=>change(setFilter)(e.target.value)}>{[['all','All statuses'],['completed','Completed'],['incomplete','Incomplete'],['missing','Missing subtitles']].map(([v,l])=><option value={v} key={v}>{t(l)}</option>)}<optgroup label={t('Monitoring')}><option value='monitored'>{t('Monitored')}</option><option value='unmonitored'>{t('Unmonitored')}</option></optgroup></select>
     </div>
     <Notice error={data.error} loading={!data.data}/>{data.data?.length===0&&<p>{t('No matching titles')}</p>}
-    <div className={view==='Grid'?'media-grid '+size.toLowerCase():'media-list'}>{data.data?.map(w=><Link className="media-card live-media-card" key={w.id} to={'/'+kind+'/'+encodeURIComponent(w.id)}>
-      <div className="poster-wrap"><Poster media={poster(w,kind)}/>{w.metadata.network&&<span className="poster-network">{w.metadata.network}</span>}</div>
+    <div className={view==='Grid'?'media-grid medium':'media-list'}>{data.data?.map(w=><div className="library-card-wrap" key={w.id}><Link className="media-card live-media-card" onClick={()=>{saved.scroll=window.scrollY}} to={'/'+kind+'/'+encodeURIComponent(w.id)}>
+      <div className="poster-wrap"><Poster media={poster(w,kind)}/>{(w.metadata.network||w.metadata.studio)&&<span className="poster-network">{w.metadata.network||w.metadata.studio}</span>}</div>
       <div className="media-info"><h3><bdi>{w.metadata.title||w.id}</bdi></h3>
         <div className="media-meta"><span>{w.metadata.year||''}</span>{w.summary&&<span className="media-count" dir="ltr" aria-label={t('{done} / {total} refined',{done:w.summary.enhanced,total:w.summary.total})}>{w.summary.enhanced}/{w.summary.total}</span>}</div>
         {w.summary&&<Progress value={w.summary.total?100*w.summary.enhanced/w.summary.total:0}/>}
       </div>
-    </Link>)}</div>
+    </Link><MonitorButton monitored={w.metadata.monitored!==false} disabled={action.busy} onChange={enabled=>void action.run(()=>backend.monitor(w.id,enabled))}/></div>)}</div>
     <div ref={data.sentinel} />
   </>
 }
@@ -154,11 +167,11 @@ export function Details({kind}:{kind:'series'|'movies'}){
 function MonitorButton({monitored,effective=monitored,disabled,onChange}:{monitored:boolean;effective?:boolean;disabled?:boolean;onChange:(enabled:boolean)=>void}){
   const {t}=useI18n();
   const label=t(monitored?'Unmonitor':'Monitor')+' · '+t(effective?'Monitored':'Unmonitored')+(monitored&&!effective?' · '+t('Excluded by parent'):'');
-  return <button type="button" className={'monitor-bookmark'+(effective?' monitored':'')} title={label} aria-label={label} aria-pressed={monitored} disabled={disabled} onClick={e=>{e.stopPropagation();onChange(!monitored)}}><Bookmark size={19} fill={monitored?'currentColor':'none'}/></button>
+  return <button type="button" className={'monitor-bookmark'+(effective?' monitored':'')} title={label} aria-label={label} aria-pressed={effective} disabled={disabled} onClick={e=>{e.stopPropagation();onChange(!monitored)}}><Bookmark size={19} fill={effective?'currentColor':'none'}/></button>
 }
 function TitleDetails({id,kind}:{id:string;kind:'series'|'movies'}){
   const {t}=useI18n();
-  const [season,setSeason]=useState<number>(),[offset,setOffset]=useState(0),[scope,setScope]=useState<Scope>(),[detail,setDetail]=useState<string>();
+  const [season,setSeason]=useState<number>(),[offset,setOffset]=useState(0),[detail,setDetail]=useState<string>();
   const seasons=useRemote(()=>backend.seasons(id),id+'seasons');
   const ordered=seasons.data?.filter(s=>s.items>0).sort((a,b)=>(a.season===0?Infinity:a.season)-(b.season===0?Infinity:b.season));
   const activeSeason=ordered?.some(s=>s.season===season)?season:ordered?.[0]?.season;
@@ -185,16 +198,15 @@ function TitleDetails({id,kind}:{id:string;kind:'series'|'movies'}){
     {w&&<section className="detail-hero live-detail-hero">
       <Poster media={poster(w,kind)} className="hero-poster"/>
       <div className="detail-copy">
-        <span className="eyebrow">{t(kind==='series'?'TV SERIES':'FEATURE FILM')}</span><h1><bdi>{title}</bdi></h1>
+        <span className="eyebrow">{t(kind==='series'?'TV SERIES':'FEATURE FILM')}</span><div className="detail-title-monitor"><h1><bdi>{title}</bdi></h1><MonitorButton monitored={w.metadata.monitored!==false} disabled={action.busy||!w.available} onChange={enabled=>void action.run(()=>backend.monitor(id,enabled))}/></div>
         <div className="detail-meta">{w.metadata.year&&<span>{w.metadata.year}</span>}{(w.metadata.network||w.metadata.studio)&&<span>{w.metadata.network||w.metadata.studio}</span>}{kind==='series'&&ordered&&<span>{t('{count} seasons',{count:ordered.filter(s=>s.season!==0).length})}</span>}</div>
         {summary&&<><div className="detail-stats"><div><strong>{summary.total}</strong><span>{t('Media files')}</span></div><div><strong>{summary.enhanced}</strong><span>{t('Refined')}</span></div><div><strong>{summary.remaining}</strong><span>{t('Remaining')}</span></div></div>
           <div className="detail-coverage"><Progress value={percent}/><span>{t('{percent}% refined',{percent})}</span></div></>}
-        <div className="heading-actions"><Button variant="primary" disabled={action.busy||!(kind==='series'?summary?.ready:data.data?.some(item=>item.state==='ready'))} onClick={()=>kind==='series'?setScope(emptyScope('series',[id])):void process(emptyScope('movie',[id]))}><Sparkles size={18}/>{t('Process remaining')}</Button><Button busy={action.busy} onClick={()=>action.run(()=>backend.refreshWork(id),'Synchronization completed')}><RefreshCw size={17}/>{t('Scan Subtitles')}</Button></div>
+        <div className="heading-actions"><Button variant="primary" disabled={action.busy||!(kind==='series'?summary?.ready:data.data?.some(item=>item.state==='ready'))} onClick={()=>void process(emptyScope(kind==='series'?'series':'movie',[id]))}><Sparkles size={18}/>{t('Process remaining')}</Button><Button busy={action.busy} onClick={()=>action.run(()=>backend.refreshWork(id),'Synchronization completed')}><RefreshCw size={17}/>{t('Scan Subtitles')}</Button></div>
       </div>
     </section>}
     {kind==='series'&&<div className="season-tabs" aria-label={t('Seasons')}>{ordered?.map(s=><div className={'season-monitor-card'+(activeSeason===s.season?' selected':'')} key={s.season}><button aria-pressed={activeSeason===s.season} onClick={()=>{setSeason(s.season);setOffset(0)}}><strong>{seasonLabel(s.season)}</strong><small>{t('{count} episodes',{count:s.items})}</small></button><MonitorButton monitored={s.monitored} effective={s.effective_monitored} disabled={action.busy} onChange={enabled=>void action.run(()=>backend.monitorSeason(id,s.season,enabled))}/></div>)}</div>}
-    {w&&<div className="monitor-strip"><div className="grow"><h3>{t(kind==='series'?'Monitor Series':'Monitor Movie')}</h3><p>{t('New eligible subtitles follow the global processing mode.')}</p></div><MonitorButton monitored={w.metadata.monitored!==false} disabled={action.busy||!w.available} onChange={enabled=>void action.run(()=>backend.monitor(id,enabled))}/></div>}
-    <Panel title={kind==='series'&&activeSeason!==undefined?seasonLabel(activeSeason):t('Subtitle files')} icon={Subtitles} action={kind==='series'&&activeSeason!==undefined?<Button small disabled={!ordered?.find(s=>s.season===activeSeason)?.ready} onClick={()=>setScope({...emptyScope('season',[id]),season:activeSeason})}>{t('Process remaining')}</Button>:undefined}>
+    <Panel title={kind==='series'&&activeSeason!==undefined?seasonLabel(activeSeason):t('Subtitle files')} icon={Subtitles} action={kind==='series'&&activeSeason!==undefined?<Button small disabled={action.busy||!ordered?.find(s=>s.season===activeSeason)?.ready} onClick={()=>void process({...emptyScope('season',[id]),season:activeSeason})}>{t('Process remaining')}</Button>:undefined}>
       <Notice error={data.error||seasons.error} loading={!data.data||(kind==='series'&&!seasons.data)}/>
       <div className="table-scroll"><table><thead><tr><th scope="col">{t(kind==='series'?'Episode':'Media')}</th><th scope="col">{t('Arabic subtitle')}</th><th scope="col">{t('English subtitle')}</th><th scope="col">{t('Generated subtitle')}</th><th scope="col" className="right">{t('Actions')}</th></tr></thead>
         <tbody>{data.data?.map(item=><tr key={item.id}><td><div className="episode-heading">{kind==='series'&&<MonitorButton monitored={item.monitored} effective={item.effective_monitored} disabled={action.busy} onChange={enabled=>void action.run(()=>backend.monitorItem(item.id,enabled))}/>}<strong><bdi>{kind==='series'?episodeCode(item):title}</bdi></strong></div>{kind==='series'&&item.metadata.title&&item.metadata.title!=='TBA'&&<p><bdi>{item.metadata.title}</bdi></p>}</td><td><SourceStatus item={item} lang="ar"/></td><td><SourceStatus item={item} lang="en"/></td><td><OutputStatus item={item}/></td><td><div className="table-actions"><Button small onClick={()=>setDetail(item.id)}><FileText size={15}/>{t('Details')}</Button>{eligible.includes(item.state)&&<Button small disabled={action.busy||['queued','preparing','processing'].includes(item.files[0]?.job_state||'')} onClick={()=>void process({...emptyScope(kind==='series'?'episode':'movie',[],[item.id]),reprocess:item.state!=='ready'})}>{t(item.state==='ready'?'Process':'Reprocess')}</Button>}</div></td></tr>)}</tbody>
@@ -205,6 +217,5 @@ function TitleDetails({id,kind}:{id:string;kind:'series'|'movies'}){
       {selected&&<><div className="form-body"><OutputStatus item={selected}/>{selected.bazarr&&<p>{t('Bazarr reported subtitles')}: {selected.bazarr.subtitles.map(track=>track.code2==='ar'?t('Arabic'):track.code2==='en'?t('English'):track.code2||track.code3||track.language).filter(Boolean).join(', ')||t('Unknown')}</p>}</div>{selected.files.map(file=><Candidates key={file.id} file={file} onDone={refresh}/>)}</>}
       <div className="dialog-actions"><Button onClick={()=>setDetail(undefined)}>{t('Close')}</Button></div>
     </Dialog>
-    {scope&&<ScopeDialog scope={scope} onClose={()=>setScope(undefined)} onDone={refresh}/>}
   </>
 }

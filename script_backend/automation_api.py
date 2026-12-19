@@ -41,7 +41,7 @@ class ScopeRequest(StrictModel):
 
 class ScopeAdmission(ScopeRequest):
     request_id: str=Field(pattern=r'^[A-Za-z0-9_.:-]{1,120}$')
-    approved: bool
+    approved: bool=True
     allow_paid: bool=False
     priority: bool=False
     direct: bool=False

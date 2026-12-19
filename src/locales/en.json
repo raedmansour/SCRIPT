@@ -823,5 +823,6 @@
   "Historical AI Review": "Historical AI Review",
   "Processing duration (seconds)": "Processing duration (seconds)",
   "Clearing history hides entries and preserves usage and subtitle files.": "Clearing history hides entries and preserves usage and subtitle files.",
-  "Estimates exclude retries. Budget checks apply at admission and dispatch.": "Estimates exclude retries. Budget checks apply at admission and dispatch."
+  "Estimates exclude retries. Budget checks apply at admission and dispatch.": "Estimates exclude retries. Budget checks apply at admission and dispatch.",
+  "Monitoring": "Monitoring"
 }

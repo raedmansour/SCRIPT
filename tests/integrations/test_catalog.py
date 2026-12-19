@@ -120,7 +120,7 @@ class IntegrationTests(TestCase):
                 self.assertEqual(len(client.get(base+'/library/series',headers=headers).json()),1)
                 transport.removed=True
                 self.assertEqual(client.post(base+'/integrations/sonarr/sync',headers=headers).status_code,200)
-                self.assertFalse(client.get(base+'/library/series',headers=headers).json()[0]['available'])
+                self.assertEqual(client.get(base+'/library/series',headers=headers).json(),[])
 
     def test_subtitle_rank_forced_ambiguous_enhanced_stale(self):
         from script_backend.media_subtitles import discover

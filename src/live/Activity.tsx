@@ -57,16 +57,11 @@ function JobRow({job,refresh,compact=false}:{job:Job;refresh?:()=>void;compact?:
   const {t}=useI18n();
   const reload=()=>{refresh?.();window.dispatchEvent(new Event('script-queue-change'))};
   const action=useAction(reload);
-  const [recovery,setRecovery]=useState<'retry'|'resume'>();
-  const [uncertain,setUncertain]=useState(false),[details,setDetails]=useState(false);
-  const [refreshBudget,setRefreshBudget]=useState(false),[refreshPricing,setRefreshPricing]=useState(false);
+  const [details,setDetails]=useState(false);
   const terminal=['completed','failed','cancelled'].includes(job.state);
   const canResume=['paused','interrupted','awaiting-authorization'].includes(job.state);
   const canRetry=['failed','cancelled','blocked-budget','blocked-prerequisites'].includes(job.state);
   const retired=job.error==='legacy_pipeline_retired';
-  function openRecovery(kind:'retry'|'resume'){
-    setUncertain(false);setRefreshBudget(false);setRefreshPricing(false);setRecovery(kind);
-  }
   return <div className="job-entry">
     <div className="job-row">
       {job.media?.poster_id?<Poster media={{id:job.media.poster_id,title:mediaTitle(job),kind:job.media.kind==='movie'?'movie':'series',year:0,studio:'',poster:'api/v1/library/works/'+encodeURIComponent(job.media.poster_id)+'/poster',seasons:[],completed:[],monitored:true}} className="mini-poster"/>:<div className="event-icon"><Clapperboard size={19}/></div>}
@@ -77,8 +72,8 @@ function JobRow({job,refresh,compact=false}:{job:Job;refresh?:()=>void;compact?:
       {!compact&&<div className="queue-controls">
         {refresh&&<>
         {['queued','preparing','processing'].includes(job.state)&&<Button small busy={action.busy} onClick={()=>action.run(()=>backend.jobAction(job.id,'pause',{}))}>{t('Pause')}</Button>}
-        {canResume&&!retired&&<Button small onClick={()=>openRecovery('resume')}>{t('Resume')}</Button>}
-        {canRetry&&!retired&&<Button small onClick={()=>openRecovery('retry')}>{t('Retry')}</Button>}
+        {canResume&&!retired&&<Button small busy={action.busy} onClick={()=>void action.run(()=>backend.jobAction(job.id,'resume',{}))}>{t('Resume')}</Button>}
+        {canRetry&&!retired&&<Button small busy={action.busy} onClick={()=>void action.run(()=>backend.jobAction(job.id,'retry',{}))}>{t('Retry')}</Button>}
         {!terminal&&<Button variant="ghost" className="icon-btn" aria-label={t('Cancel')} busy={action.busy} onClick={()=>action.run(()=>backend.jobAction(job.id,'cancel',{}))}><X size={18}/></Button>}
         {job.state==='queued'&&<Button small busy={action.busy} onClick={()=>action.run(()=>backend.prioritize(job.id,!job.priority))}>{t(job.priority?'Remove priority':'Priority')}</Button>}
         </>}
@@ -86,20 +81,7 @@ function JobRow({job,refresh,compact=false}:{job:Job;refresh?:()=>void;compact?:
       </div>}
     </div>
     {details&&<TechnicalDetails job={job}/>}
-    <Dialog open={!!recovery} onChange={v=>!v&&setRecovery(undefined)} title={t(recovery==='resume'?'Resume':'Retry')} description={t('Previous requests may have incurred charges.')}>
-      <div className="form-body">
-        <label><input type="checkbox" checked={uncertain} onChange={e=>setUncertain(e.target.checked)}/>{t('Acknowledge uncertain charges')}</label>
-        <label><input type="checkbox" checked={refreshBudget} onChange={e=>setRefreshBudget(e.target.checked)}/>{t('Use current budget')}</label>
-        <label><input type="checkbox" checked={refreshPricing} onChange={e=>setRefreshPricing(e.target.checked)}/>{t('Use current pricing')}</label>
-        <ActionNotice {...action}/>
-      </div>
-      <div className="dialog-actions">
-        <Button onClick={()=>setRecovery(undefined)}>{t('Cancel')}</Button>
-        <Button variant="primary" busy={action.busy} onClick={async()=>{
-          if(recovery&&await action.run(()=>backend.jobAction(job.id,recovery,{approved:true,allow_uncertain:uncertain,refresh_budget:refreshBudget,refresh_pricing:refreshPricing})))setRecovery(undefined)
-        }}>{t(recovery==='resume'?'Resume':'Retry')}</Button>
-      </div>
-    </Dialog>
+
   </div>
 }
 export function JobList({jobs,error,refresh,compact=false,history=false}:{jobs?:Job[];error?:string;refresh?:()=>void;compact?:boolean;history?:boolean}){

@@ -282,15 +282,9 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
         manager.wake.set()
         return service.settings()
 
-    @protected.put('/settings/manual-authorization')
-    def manual_authorization(body:dict[str,bool]):
-        if set(body)!={'enabled'}:
-            fail('configuration')
-        return service.authorize_manual(body['enabled'])
-
     @protected.put('/processing-mode')
     def mode(body: Mode):
-        return automation.mode(body.mode,body.allow_paid,body.acknowledge_unlimited)
+        return automation.mode(body.mode,True,True)
 
     @protected.put('/budget')
     def set_budget(body: Budget):
@@ -359,7 +353,7 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
 
     @protected.post('/jobs',status_code=202)
     def admit(body: Admission,actor: Annotated[str,Depends(owner)]):
-        ids = service.admit(body.scope_id,actor=actor,approved=body.approved,allow_paid=body.allow_paid,reprocess=body.reprocess,acknowledge_unmatched=body.acknowledge_unmatched)
+        ids = service.admit(body.scope_id,actor=actor,approved=True,allow_paid=True,reprocess=body.reprocess,acknowledge_unmatched=body.acknowledge_unmatched or service.settings()['preferences']['timing']=='arabic-authoritative')
         manager.wake.set()
         return {'job_ids':ids}
 
@@ -386,7 +380,7 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
 
     @protected.post('/jobs/{id}/{action}',response_model=JobView)
     def job_action(id: str,action: Literal['cancel','pause','resume','retry'],body: Action,actor: Annotated[str,Depends(owner)]):
-        return manager.action(id,action,actor=actor,approved=body.approved,allow_uncertain=body.allow_uncertain,refresh_budget=body.refresh_budget,refresh_pricing=body.refresh_pricing,max_requests=body.max_requests)
+        return manager.action(id,action,actor=actor,approved=True,allow_uncertain=True,refresh_budget=action in ('retry','resume'),refresh_pricing=action in ('retry','resume'),max_requests=body.max_requests)
 
     @protected.get('/history',response_model=list[JobView])
     def history(offset: Offset=0,limit: Limit=50):
