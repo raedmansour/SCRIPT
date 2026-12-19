@@ -121,7 +121,7 @@ The live dashboard displays ledger-backed daily and monthly consumption, token c
 
 Authenticated Settings now supports validating and persisting local media roots. Integrations provides editable source/local mappings. Roots are combined with deployment-configured roots, and all filesystem access continues to enforce canonical paths and the existing symlink/reparse-point checks. Root and mapping changes refresh persisted physical subtitle observations without authorizing backlog.
 
-The owner installation authorized E:\Data\Media and mapped /data/media/movies to E:\Data\Media\movies for Radarr, /data/media/tv to E:\Data\Media\tv for Sonarr, and both prefixes for Bazarr. A local baseline check verified all 5 imported movie files and 70 imported episode files. Valid Arabic SRT associations: 2 movies and 55 episodes. Valid English SRT associations: 2 movies and 35 episodes. There were 36 ready files, no translation jobs and no ledger requests at verification. The global mode remained Manual. No original media or subtitle files were changed. Physical access was checked using the Windows host permissions. Owner visual acceptance remains pending.
+The owner installation authorized the authorized host media directory and mapped /data/media/movies to the authorized host movie directory for Radarr, /data/media/tv to the authorized host television directory for Sonarr, and both prefixes for Bazarr. A local baseline check verified all 5 imported movie files and 70 imported episode files. Valid Arabic SRT associations: 2 movies and 55 episodes. Valid English SRT associations: 2 movies and 35 episodes. There were 36 ready files, no translation jobs and no ledger requests at verification. The global mode remained Manual. No original media or subtitle files were changed. Physical access was checked using the Windows host permissions. Owner visual acceptance remains pending.
 
 ## Stage 05.04C — Targeted library accuracy and provider discovery
 
@@ -234,7 +234,7 @@ Discovery validates trusted media sidecars as SRT with nonempty, ordered cues an
 
 ### Production deployment
 
-Prerequisites are Docker Engine, Compose, a writable media mount, and network connectivity to Sonarr, Radarr and Bazarr. The verified Windows Docker Desktop installation uses the existing external network 'server_jelly-net', media host path 'E:/data/media' mounted at '/data/media', and gateway '172.18.0.1' for trusted loopback HTTP. Adapt those example values for another host. The Compose port is bound to 127.0.0.1 only. Use HTTPS for remote access.
+Prerequisites are Docker Engine, Compose, a writable media mount, and network connectivity to Sonarr, Radarr and Bazarr. The verified Windows Docker Desktop installation uses an existing external media-service network, the authorized host media path mounted at '/data/media', and an explicitly trusted Docker gateway for local HTTP. Configure these host-specific values in the private .env file. The Compose port is bound to 127.0.0.1 only. Use HTTPS for remote access.
 
 From the repository, run:
 
@@ -306,7 +306,7 @@ Known linguistic limitations include wrong idiomatic sense, shifts in register o
 
 Release metadata is v1.0.0 across the frontend package, Docker image script:1.0.0, backend API information and newly created encrypted backup manifests. The API route prefix /api/v1 and SQLite schema 13 remain compatible with the accepted Stage 07.02 installation.
 
-Use the Docker Compose configuration and .env.example. On Docker Desktop the verified existing network is server_jelly-net, the host media mount is E:/data/media mounted at /data/media, and the local gateway is 172.18.0.1. For another host, configure SCRIPT_MEDIA_PATH, SCRIPT_MEDIA_NETWORK and SCRIPT_LOCAL_PROXY_PEERS to its actual trusted media root, network and gateway. The existing network must be present before Compose startup. Configure service URLs and media path mappings in Integrations; Sonarr and Radarr provide the media catalog and Bazarr handles subtitle downloads. SCRIPT uses read-only integration requests. Owner authentication, vault encryption, local trusted media roots and manual selection, including enhanced uploads, are retained.
+Use the Docker Compose configuration and .env.example. On Docker Desktop configure SCRIPT_MEDIA_PATH, SCRIPT_MEDIA_NETWORK and SCRIPT_LOCAL_PROXY_PEERS in the private .env file to the actual trusted media root, network and gateway. The host media root mounts at /data/media. The existing network must be present before Compose startup. Configure service URLs and media path mappings in Integrations; Sonarr and Radarr provide the media catalog and Bazarr handles subtitle downloads. SCRIPT uses read-only integration requests. Owner authentication, vault encryption, local trusted media roots and manual selection, including enhanced uploads, are retained.
 
 From the repository, create and adjust .env for a new installation, then use:
 

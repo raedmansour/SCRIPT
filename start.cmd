@@ -6,7 +6,7 @@ if not exist node_modules\vite\bin\vite.js goto install
 if not exist node_modules\@fontsource\ibm-plex-sans-arabic\400.css goto install
 goto run
 :install
-call npm.cmd install
+call npm.cmd ci
 if errorlevel 1 (echo Installation failed. Check your connection and try again. & pause & exit /b 1)
 :run
 call npm.cmd run dev

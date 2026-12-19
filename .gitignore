@@ -6,10 +6,16 @@ dist/
 *.log
 *.srt
 *.SRT
+/media/
+/reports/
+/compose.local.yaml
 benchmark/output/
 benchmark/.cache/
 __pycache__/
 *.pyc
+*.pyo
+.pytest_cache/
+.ruff_cache/
 *.gguf
 *.safetensors
 models/
@@ -22,4 +28,9 @@ credentials.json
 .script-data/
 *.sqlite3
 *.sqlite3-*
-!.env.example
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+*.scriptbackup
+!/.env.example

@@ -1,58 +1,158 @@
-# SCRIPT — Subtitle Manager v1.0.0
+# SCRIPT — Arabic Subtitle Manager
 
-SCRIPT is a local-first subtitle manager with an authenticated React/TypeScript frontend, a FastAPI and SQLite backend, a durable job and discovery engine, and read-only Sonarr, Radarr and Bazarr integration.
+SCRIPT is a self-hosted subtitle manager for movies and TV series. It uses AI to enhance Arabic SRT subtitles against the corresponding English dialogue, preserving timing, context and existing subtitle files.
 
-## Production Docker installation
+It is designed for local media libraries managed through Sonarr, Radarr and Bazarr. SCRIPT runs as a single Docker service with a web interface, a persistent SQLite database and configurable AI providers.
 
-Docker Engine and Docker Compose are required. Use an existing media-service network and mount only the library that SCRIPT is authorized to read and write subtitles within.
+## Features
 
-From the repository:
+- Discover movies, series, seasons and existing Arabic, English and enhanced subtitles.
+- Automatically select compatible subtitles, override selections or upload SRT files.
+- Enhance dialogue into natural cinematic Modern Standard Arabic, preserving accurate existing translations and the intent, emotional register and context of the original dialogue.
+- Publish a separate enhanced SRT with a configurable suffix (default: `NOIR`), preserving original sidecar files.
+- Recover valid existing enhanced subtitles, resume interrupted work and reuse compatible cached translations.
+- Process on demand or automatically for newly eligible monitored media.
+- Configure per-job and monthly spending limits, review usage and control paid inference.
+- Use authenticated English and Arabic (RTL) interfaces, encrypted provider credentials and scheduled encrypted application backups.
+
+## How it works
+
+SCRIPT imports media metadata from Sonarr and Radarr and reads subtitle availability from Bazarr and the mounted media library. Bazarr remains responsible for subtitle downloads. SCRIPT validates and aligns local Arabic and English SRT evidence, sends contextual batches to the selected provider, validates structured responses and publishes a separate enhanced subtitle when processing succeeds.
+
+Discovery, browsing, subtitle uploads and recovery of existing outputs are local operations. Paid translation requires both deployment-level inference permission and processing authorization. Completed subtitles are not automatically regenerated.
+
+## Integrations and AI providers
+
+| Integration | Purpose |
+| --- | --- |
+| Sonarr | Series, seasons and episode catalog |
+| Radarr | Movie catalog |
+| Bazarr | Subtitle metadata; Bazarr handles downloads |
+
+SCRIPT uses read-only requests to these media services. Configure the service URL, API key and path mappings in the Integrations page. The services must be reachable from SCRIPT's container network.
+
+The implemented AI provider adapters support OpenAI, DeepSeek, Google Gemini, OpenRouter, custom OpenAI-compatible APIs and local Ollama. In the Engine page, configure the provider, model, credentials when required, and endpoint where applicable. Discover available models or test the connection, then configure pricing and select the active model. Provider and model compatibility vary, including structured response support.
+
+Custom endpoints and non-default Ollama addresses require an exact server-authorized base URL. Once the Docker setup below is configured, create a private, ignored `compose.local.yaml` override if needed:
+
+```yaml
+services:
+  script:
+    environment:
+      SCRIPT_ALLOWED_ENDPOINTS: "http://192.168.1.10:11434/api"
+```
+
+Replace the example with the actual trusted endpoint and use it in Engine. Apply the override with `docker compose -p script -f compose.yaml -f compose.local.yaml up -d --wait`; include those file arguments on subsequent updates. Container loopback refers to SCRIPT itself. Ollama requires a literal trusted local IP. Plain HTTP is restricted to approved local addresses and credentials can only travel over HTTP on loopback. Use HTTPS for remote endpoints.
+
+## Install using Docker Compose
+
+### Requirements
+
+- Docker Engine (or Docker Desktop) and Docker Compose v2.
+- An existing Docker network through which SCRIPT can reach the media services.
+- A readable and writable host media library containing SRT sidecars.
+- Local persistent storage for the database, encrypted vault and backups.
+
+The current installation workflow builds `script:1.0.0` locally from this source checkout. A public registry image and external release have not been published.
+
+From the repository directory on Linux or macOS:
+
+```sh
+cp .env.example .env
+docker network ls
+```
+
+On Windows PowerShell:
 
 ```powershell
 Copy-Item .env.example .env
-# Edit .env for your media path, existing Docker network and local gateway.
-docker compose -p script up -d --build
+docker network ls
+```
+
+Edit `.env` before starting. Point `SCRIPT_MEDIA_PATH` to the actual media library and `SCRIPT_MEDIA_NETWORK` to the existing media-service network. Inspect that network's IPAM settings with `docker network inspect` using its actual name. For local HTTP setup on Docker Desktop, set `SCRIPT_LOCAL_PROXY_PEERS` to the exact trusted Docker gateway address if needed. Leave inference disabled during setup.
+
+The supplied [compose.yaml](compose.yaml) and [.env.example](.env.example) define the following configuration.
+
+| Variable | Purpose |
+| --- | --- |
+| `SCRIPT_PORT` | Host loopback port, defaults to 5151 |
+| `SCRIPT_MEDIA_PATH` | Host media directory mounted at `/data/media` |
+| `SCRIPT_MEDIA_NETWORK` | Existing external Docker network |
+| `SCRIPT_BACKUP_PATH` | Default `script-backups` volume or an absolute writable host folder |
+| `SCRIPT_ALLOW_INFERENCE` | Set to `1` to permit authorized inference; default `0` |
+| `SCRIPT_LOCAL_PROXY_PEERS` | Exact trusted local proxy peer address(es), if needed |
+
+Build and start the application:
+
+```sh
+docker compose -p script up -d --build --wait
 docker compose -p script ps
 ```
 
-Open [http://127.0.0.1:5151/](http://127.0.0.1:5151/) and sign in or create the single owner account on a fresh installation. Configure Sonarr, Radarr and Bazarr in Integrations, including any path mappings needed to resolve media under /data/media. Bazarr remains responsible for subtitle downloads.
+Open [http://127.0.0.1:5151/](http://127.0.0.1:5151/) (adjust the port if configured differently). SCRIPT binds to host loopback. Use HTTPS and a correctly configured trusted reverse proxy if exposing it beyond the local host.
 
-The application uses image script:1.0.0. The separate Docker volumes script_script-data and script_script-backups persist the database and vault key, and encrypted automatic backup archives, respectively. Keep both volumes when updating or recreating containers. Application backups exclude media and subtitle files; protect the media drive separately. The application listens on host loopback.
+### Persistent storage
 
-Manual processing is the default. Inference capability is explicitly enabled via SCRIPT_ALLOW_INFERENCE=1 in the deployment environment when the owner is ready to authorize processing. The accepted owner installation retains Manual mode, with inference capability disabled during release verification. See the [implementation guide](IMPLEMENTATION_GUIDE.md#stage-08--script-v100-final-release) for translation policy, release disposition, encrypted backup and recovery, and known limitations.
+| Docker storage | Container path | Contents |
+| --- | --- | --- |
+| `script_script-data` | `/app-data` | SQLite database, preferences, credentials, vault key, history and caches |
+| `script_script-backups` | `/backups` | Encrypted application backups |
+| Host media path | `/data/media` | Existing media and subtitle files |
 
-## Local Windows development startup
+The container runs as UID 1000. Provide appropriate permissions on the media and any external backup directory. Keep both application volumes across updates and container recreation. Use local storage for SQLite, and avoid deleting volumes with `docker compose down -v`. The media directory is separate from application backups.
 
-From C:\Projects\SCRIPT, start the backend using the secure existing configuration documented in [Stage 05 architecture](docs/stage05-frontend.md#local-operation). Then open a second PowerShell and run:
+### Initial setup
 
-```powershell
-npm.cmd run dev
+1. Create the local owner account and sign in.
+2. Configure Sonarr, Radarr and Bazarr in Integrations. Map each service's library paths to the corresponding paths within `/data/media`.
+3. Run discovery. Open a movie or episode and use Subtitle Details to inspect the enhanced, Arabic and English subtitle categories.
+4. Configure the provider and model in Engine, including pricing and spending limits before permitting paid processing.
+5. When ready, set `SCRIPT_ALLOW_INFERENCE=1` in the private `.env` and apply it with `docker compose -p script up -d --wait`. Retain Manual mode until you explicitly choose automatic processing.
+
+## Subtitle management and processing
+
+Select a compatible subtitle automatically, manually choose a specific file or upload a valid SRT in the appropriate category. SCRIPT validates the subtitle against the media's available evidence and persists the selection. Compatible enhanced files can be discovered after a fresh installation without starting translation.
+
+Manual mode queues processing when the owner requests it. Automatic mode can process newly eligible monitored media after explicit authorization, subject to configured budgets and provider availability. Existing backlog requires separate authorization. Monitoring can be configured at title, season and episode level. Discovery itself does not authorize processing.
+
+Set per-job and monthly limits in Engine and inspect usage in the web interface. Costs rely on configured model pricing and provider-reported usage where available. Unknown or uncertain usage and unfinished work are tracked by the application. Provider invoices are the authoritative billing record.
+
+## Backup and restore
+
+Automatic encrypted backups are enabled by default, scheduled every seven days with four successful archives retained. Local archives require the original vault key.
+
+Use Settings > Backup & Restore to export a password-encrypted portable backup; keep its password separately. To restore, sign in to the destination installation, select the portable backup and confirm. Active processing must finish before restoration. Restored paid work requires authorization.
+
+Back up the media library separately. Application archives do not contain original or enhanced subtitle files, and media rediscovery alone cannot restore owner credentials or usage history.
+
+## Updating
+
+Create and retain a verified backup before updating. Obtain the desired source revision, preserve the private `.env` and both volumes, then rebuild and recreate the service:
+
+```sh
+docker compose -p script up -d --build --wait
+docker compose -p script ps
 ```
 
-Open http://127.0.0.1:5151/. The frontend binds strictly to loopback port 5151 and proxies the internal backend on 8765. The first run creates the single owner account when local initialization has been explicitly enabled. Subsequent visits use the username/password login and optionally remember the authenticated session. Language selection is in Settings.
+For rollback, retain the previous image and check database schema compatibility before starting it. See the [implementation guide](IMPLEMENTATION_GUIDE.md) for release-specific compatibility, restoration and recovery procedures.
 
-Existing token-authenticated installations use the local migration and password recovery command documented in the architecture. The vault encryption key is separate from the account password and must be preserved.
+## Known limitations
 
-The initial processing mode is Manual Processing. Media roots, service endpoints and inference capability are explicitly authorized on the backend. The frontend can then configure providers/models, media integrations, path mappings, discovery, processing, and budgets. Bazarr downloads subtitles. Original files remain protected.
+- Translation quality depends on the configured model and surrounding subtitle evidence. Idioms, humor, profanity, sarcasm and register may occasionally require manual judgment.
+- SCRIPT works with SRT sidecar subtitles. Incompatible timing or incomplete source evidence can prevent enhancement or require manual selection.
+- The deployment has a single local owner account. Remote access requires separate HTTPS configuration.
+- Actual provider invoices can differ from calculated usage. Provider access and model availability depend on the configured service.
 
-## Verification
+## Development and testing
+
+Docker builds need no project-local dependency installation. For local Windows development, recreate dependencies from the pinned manifests:
 
 ```powershell
+npm.cmd ci
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-backend.txt -r requirements-frontend-test.txt
 npm.cmd test
-npm.cmd run typecheck
 npm.cmd run build
 ```
 
-Python regression and isolated browser commands are in the [implementation guide](IMPLEMENTATION_GUIDE.md) and [Stage 05 report](docs/stage05-report.md). The production build is written to dist/. Preview uses the same strict port and real API proxy.
-
-The previous simulated design is accessible only in Vite development mode with ?preview=1 for visual reference. Production uses backend state and respects backend spending, source and authentication checks.
-
-## Architecture and stage history
-
-- [Stage 01 engine](docs/stage01-engine.md)
-- [Stage 02 backend](docs/stage02-backend.md)
-- [Stage 03 media integrations](docs/stage03-integrations.md)
-- [Stage 04 discovery and automation](docs/stage04-automation.md)
-- [Stage 05 frontend and account architecture](docs/stage05-frontend.md)
-- [Stage 05 report](docs/stage05-report.md)
-- [Implementation handoff](IMPLEMENTATION_GUIDE.md)
+See [local operation](docs/stage05-frontend.md#local-operation) for backend and Vite startup, and the [implementation guide](IMPLEMENTATION_GUIDE.md) for detailed architecture, historical verification and release notes. Optional historical tests requiring private subtitle fixtures skip when those files are absent.

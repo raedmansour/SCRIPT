@@ -8,10 +8,10 @@ The permanent development and preview port is **5151**, strictly bound to 127.0.
 
 ### Start the existing local installation on Windows
 
-The owner installation prepared at Stage 05 uses C:\Projects\SCRIPT\.script-data. Its vault key file already exists and must be kept private. Use separate PowerShell windows at the repository root.
+The owner installation prepared at Stage 05 uses the repository-local .script-data directory. Its vault key file already exists and must be kept private. Use separate PowerShell windows at the repository root.
 
 ```powershell
-$env:SCRIPT_DATA_DIR = 'C:\Projects\SCRIPT\.script-data'
+$env:SCRIPT_DATA_DIR = (Join-Path (Get-Location) '.script-data')
 $env:SCRIPT_ENCRYPTION_KEY_FILE = Join-Path $env:SCRIPT_DATA_DIR 'vault.key'
 $env:SCRIPT_ALLOW_LOCAL_SETUP = '1'
 $env:SCRIPT_ALLOW_INFERENCE = '0'
@@ -43,7 +43,7 @@ POST /auth/login creates a cryptographically random 32-byte opaque identifier. S
 Account settings show current username and accept current password verification for changes. Changes revoke all sessions and require subsequent login. Account recovery is performed on the stopped local host using the existing maintenance process lock and data directory:
 
 ```powershell
-.\.venv\Scripts\python.exe -m script_backend.maintenance recover-account C:\Projects\SCRIPT\.script-data owner
+.\.venv\Scripts\python.exe -m script_backend.maintenance recover-account (Join-Path (Get-Location) '.script-data') owner
 ```
 
 Enter and confirm the new password interactively. This command also securely migrates an existing Stage 02–04 token-authenticated installation. Use its actual data directory and preserve the original vault key. It creates or replaces the singleton owner, revokes legacy and browser sessions and resets the attempt window. Once the owner exists, the old token session endpoint and legacy bearer verification are disabled, even if the old token environment variable remains set. Retain the independent webhook authentication configured for each media service. There is no network password-reset endpoint.

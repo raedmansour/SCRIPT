@@ -36,7 +36,12 @@ class SubtitleTests(unittest.TestCase):
         self.assertLessEqual(len(format_arabic('عبارة طويلة من الكلمات المتعددة التي يمكن تنسيقها بدقة على سطرين من الحوار','OK.').splitlines()),2)
 
     def test_real_pair_local_only_anchors_alignment_and_unchanged(self):
-        root=Path(__file__).resolve().parents[2];a=read_srt(next(root.glob('*.ar.hi.srt')));e=read_srt(next(root.glob('*.en.srt')))
+        root=Path(__file__).resolve().parents[2]
+        arabic=next(root.glob('*.ar.hi.srt'),None)
+        english=next(root.glob('*.en.srt'),None)
+        if arabic is None or english is None:
+            self.skipTest('Private historical subtitle pair is not available in this checkout')
+        a=read_srt(arabic);e=read_srt(english)
         self.assertEqual((len(a.cues),len(e.cues)),(775,786))
         anchors=((18,2),(44,30),(123,106),(413,401),(438,432),(570,570),(670,684),(689,704),(726,748),(760,779),(764,783),(767,786))
         evidence=PairEvidence(True,tuple(Anchor(str(x),str(y)) for x,y in anchors));alignment=analyze(a,e,evidence)
