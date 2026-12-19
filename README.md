@@ -42,7 +42,7 @@ services:
       SCRIPT_ALLOWED_ENDPOINTS: "http://192.168.1.10:11434/api"
 ```
 
-Replace the example with the actual trusted endpoint and use it in Engine. Apply the override with `docker compose -p script -f compose.yaml -f compose.local.yaml up -d --wait`; include those file arguments on subsequent updates. Container loopback refers to SCRIPT itself. Ollama requires a literal trusted local IP. Plain HTTP is restricted to approved local addresses and credentials can only travel over HTTP on loopback. Use HTTPS for remote endpoints.
+Replace the example with the actual trusted endpoint and use it in Engine. For a registry installation, append `-f compose.local.yaml` after `-f compose.registry.yaml` in the Docker Compose commands below. For a source build, use `-f compose.yaml -f compose.local.yaml`. Include the same file arguments on subsequent updates. Container loopback refers to SCRIPT itself. Ollama requires a literal trusted local IP. Plain HTTP is restricted to approved local addresses and credentials can only travel over HTTP on loopback. Use HTTPS for remote endpoints.
 
 ## Install using Docker Compose
 
@@ -53,7 +53,7 @@ Replace the example with the actual trusted endpoint and use it in Engine. Apply
 - A readable and writable host media directory for media and SRT sidecars. An empty directory is sufficient for first-run setup.
 - Local persistent storage for the database, encrypted vault and backups.
 
-The source-build workflow builds `script:1.0.0` locally from this source checkout. Python and Node.js are installed inside the Docker build stages. The clean installation has been verified on Docker Desktop for Windows using Linux x86-64 containers. Other Docker host environments and architectures have not been independently verified.
+The public [container image](https://github.com/raedmansour/SCRIPT/pkgs/container/script) is available at `ghcr.io/raedmansour/script:latest` and `ghcr.io/raedmansour/script:1.0.0`. Both can be pulled anonymously. The registry and source-build installations have been verified on Docker Desktop for Windows using Linux x86-64 containers. Other Docker host environments and architectures have not been independently verified. Python and Node.js are included in the source Docker build stages; neither is required on the host.
 
 Clone the public repository:
 
@@ -111,7 +111,21 @@ The supplied [compose.yaml](compose.yaml) and [.env.example](.env.example) defin
 | `SCRIPT_ALLOW_INFERENCE` | Set to `1` to permit authorized inference; default `0` |
 | `SCRIPT_LOCAL_PROXY_PEERS` | Exact trusted local proxy peer address(es), if needed |
 
-Build and start the application:
+### Install from GitHub Container Registry
+
+The supplied [compose.registry.yaml](compose.registry.yaml) override selects the public image while retaining the media mount, persistent volumes, network and environment settings in `compose.yaml`. Pull and start the service:
+
+```sh
+docker compose -p script -f compose.yaml -f compose.registry.yaml pull script
+docker compose -p script -f compose.yaml -f compose.registry.yaml up -d --no-build --wait
+docker compose -p script -f compose.yaml -f compose.registry.yaml ps
+```
+
+The override uses `latest` by default. To remain on a specific release, change its image tag to `1.0.0`.
+
+### Alternative: build from source
+
+To build the local `script:1.0.0` image instead, use the base Compose configuration:
 
 ```sh
 docker compose -p script up -d --build --wait
@@ -136,7 +150,7 @@ The container runs as UID 1000. Provide appropriate permissions on the media and
 2. Configure Sonarr, Radarr and Bazarr in Integrations. Map each service's library paths to the corresponding paths within `/data/media`.
 3. Run discovery. Open a movie or episode and use Subtitle Details to inspect the enhanced, Arabic and English subtitle categories.
 4. Configure the provider and model in Engine, including pricing and spending limits before permitting paid processing.
-5. When ready, set `SCRIPT_ALLOW_INFERENCE=1` in the private `.env` and apply it with `docker compose -p script up -d --wait`. Retain Manual mode until you explicitly choose automatic processing.
+5. When ready, set `SCRIPT_ALLOW_INFERENCE=1` in the private `.env` and rerun the start command for your installation method. Retain Manual mode until you explicitly choose automatic processing.
 
 ## Subtitle management and processing
 
@@ -158,7 +172,17 @@ Back up the media library separately. Application archives do not contain origin
 
 ## Updating
 
-Create and retain a verified backup before updating. Obtain the desired source revision, preserve the private `.env` and both volumes, then rebuild and recreate the service:
+Create and retain a verified backup before updating. Preserve the private `.env` and both persistent volumes.
+
+For a registry installation, pull the configured image tag and recreate the service:
+
+```sh
+docker compose -p script -f compose.yaml -f compose.registry.yaml pull script
+docker compose -p script -f compose.yaml -f compose.registry.yaml up -d --no-build --wait
+docker compose -p script -f compose.yaml -f compose.registry.yaml ps
+```
+
+For a source-build installation, obtain the desired source revision and rebuild:
 
 ```sh
 docker compose -p script up -d --build --wait

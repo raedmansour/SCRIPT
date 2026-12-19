@@ -1,0 +1,3 @@
+services:
+  script:
+    image: ghcr.io/raedmansour/script:latest
