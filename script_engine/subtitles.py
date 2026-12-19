@@ -136,10 +136,17 @@ def read_srt(path: Path) -> Subtitle:
     return Subtitle(parsed.cues,parsed.sha256,path,parsed.overlaps)
 
 
+def validate_language(subtitle: Subtitle, language: str) -> None:
+    dialogue=[cue.dialogue for cue in subtitle.cues if cue.dialogue]
+    arabic=sum(bool(_ARABIC.search(text)) for text in dialogue)
+    english=sum(bool(re.search(r'[A-Za-z]',text)) for text in dialogue)
+    if not dialogue or (arabic/len(dialogue)<.65 if language=='ar' else english/len(dialogue)<.65 or arabic/len(dialogue)>.35):
+        raise EngineError(ErrorCode.INCOMPATIBLE, 'Subtitle language does not match the selected category.')
+
+
 def validate_languages(arabic: Subtitle, english: Subtitle) -> None:
-    a=[c.dialogue for c in arabic.cues if c.dialogue]; e=[c.dialogue for c in english.cues if c.dialogue]
-    if not a or not e or sum(bool(_ARABIC.search(t)) for t in a)/len(a)<.65 or sum(bool(re.search(r'[A-Za-z]',t)) for t in e)/len(e)<.65 or sum(bool(_ARABIC.search(t)) for t in e)/len(e)>.35:
-        raise EngineError(ErrorCode.INCOMPATIBLE,'Source languages do not match the Arabic and English roles.')
+    validate_language(arabic,'ar')
+    validate_language(english,'en')
 
 
 def format_arabic(text: str, reference: str, *, line_limit: int = 48) -> str:

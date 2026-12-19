@@ -92,7 +92,7 @@ def _publish_no_replace(source: Path,destination: Path):
 def output_name(source: Path,suffix: str,version: int=1) -> str:
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,31}',suffix) or version<1:
         raise EngineError(ErrorCode.OUTPUT,'Unsafe output suffix or revision.')
-    base=re.sub(r'\.ar(?:\.(?:hi|sdh|forced))?$', '',source.stem,flags=re.I)
+    base=re.sub(r'\.ar(?:\.(?:hi|sdh|forced|custom(?:\.\d+)?))?$', '',source.stem,flags=re.I)
     base=re.sub(r'[<>:"/\\|?*\x00-\x1f]','_',base).strip(' .') or 'subtitle'
     if base.split('.')[0].upper() in _RESERVED:base='_'+base
     # Limit encoded filename length on Windows and common Linux filesystems.

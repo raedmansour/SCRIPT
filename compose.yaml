@@ -1,0 +1,27 @@
+services:
+  script:
+    build: .
+    image: script:0.3.4
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 5m
+    ports:
+      - "127.0.0.1:${SCRIPT_PORT:-5151}:5151"
+    environment:
+      SCRIPT_ALLOW_INFERENCE: "${SCRIPT_ALLOW_INFERENCE:-0}"
+      SCRIPT_INPUT_ROOTS: /data/media
+      SCRIPT_OUTPUT_ROOTS: /data/media
+      SCRIPT_LOCAL_PROXY_PEERS: "${SCRIPT_LOCAL_PROXY_PEERS:-}"
+    volumes:
+      - script-data:/app-data
+      - "${SCRIPT_BACKUP_PATH:-script-backups}:/backups"
+      - "${SCRIPT_MEDIA_PATH}:/data/media"
+    networks:
+      - media-services
+volumes:
+  script-data:
+  script-backups:
+networks:
+  media-services:
+    external: true
+    name: "${SCRIPT_MEDIA_NETWORK:-server_jelly-net}"

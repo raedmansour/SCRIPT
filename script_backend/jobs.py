@@ -62,13 +62,18 @@ class JobManager:
         self.db = service.db
         self.lock = ProcessLock(self.db.directory)
         self.owner = uuid4().hex
+        self.reset_workers()
+
+    def reset_workers(self):
+        self.paused = Event()
         self.stop = Event()
         self.wake = Event()
         self.pool = None
         self.thread = None
 
-    def start(self, *, background=True):
-        self.lock.acquire()
+    def start(self, *, background=True, acquire=True):
+        if acquire:
+            self.lock.acquire()
         try:
             self.service.initialize()
             self.reconcile()
@@ -77,17 +82,19 @@ class JobManager:
                 self.thread = Thread(target=self.loop, name='script-queue', daemon=True)
                 self.thread.start()
         except BaseException:
-            self.lock.release()
+            if acquire:
+                self.lock.release()
             raise
 
-    def close(self):
+    def close(self, *, release=True):
         self.stop.set()
         self.wake.set()
         if self.thread:
             self.thread.join()
         if self.pool:
             self.pool.shutdown(wait=True)
-        self.lock.release()
+        if release:
+            self.lock.release()
 
     def reconcile(self):
         with self.db.transaction(True) as connection:
@@ -124,7 +131,7 @@ class JobManager:
             maximum = setting(connection,'preferences')['concurrency']
             active=connection.execute("SELECT json_extract(snapshot,'$.provider.id') AS provider_id,count(*) AS count FROM jobs WHERE state IN ('preparing','processing') GROUP BY provider_id").fetchall()
             running={r['provider_id']:r['count'] for r in active}
-            if sum(running.values()) >= maximum or self.stop.is_set():
+            if sum(running.values()) >= maximum or self.stop.is_set() or self.paused.is_set():
                 return None
             limits=setting(connection,'automation')['provider_limits']
             blocked=[provider for provider,count in running.items() if count>=limits.get(provider,maximum)]
@@ -143,6 +150,11 @@ class JobManager:
                 if auth['mode']=='automatic' and snap['pair'].get('catalog_file_id') and not file_monitored(connection,snap['pair']['catalog_file_id']):
                     transition(connection,row['id'],'awaiting-authorization','unmonitored')
                     continue
+                if auth['mode']=='automatic' and snap['pair'].get('catalog_file_id'):
+                    observed=connection.execute('SELECT state FROM media_files WHERE id=?',(snap['pair']['catalog_file_id'],)).fetchone()
+                    if not observed or observed['state']!='ready':
+                        transition(connection,row['id'],'awaiting-authorization','source_changed')
+                        continue
                 if auth['mode']=='automatic' and not policy_valid(connection,auth):
                     transition(connection,row['id'],'awaiting-authorization','automatic_policy_changed')
                     continue
@@ -193,6 +205,15 @@ class JobManager:
                             fail('unmonitored')
                 if not catalog or not catalog['available'] or not catalog['work_available'] or not catalog['enabled'] or catalog['status'] not in ('synchronized','synchronizing') or str(map_path(catalog['path'],decode(catalog['mappings']),self.service.config.input_roots))!=snapshot['pair']['media_path']:
                     fail('missing_prerequisites')
+                if auth['mode']=='automatic':
+                    from .catalog import Catalog
+                    with self.db.transaction() as connection:
+                        inspection=Catalog(self.service)
+                        options=inspection.discovery_options(connection)
+                    media=Path(snapshot['pair']['media_path'])
+                    state,_,_=inspection.inspect_local(snapshot['pair']['catalog_file_id'],media,list(media.parent.iterdir()),options)
+                    if state!='ready':
+                        fail('source_changed')
                 current=decode(catalog['pair'])
                 if not current or any(current[key]!=snapshot['pair'][key] for key in ('arabic_hash','english_hash')) or current['arabic']!=a.name or current['english']!=e.name:
                     fail('source_changed')

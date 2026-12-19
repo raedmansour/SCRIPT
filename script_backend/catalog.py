@@ -256,7 +256,10 @@ class Catalog:
         for row in connection.execute('SELECT * FROM subtitle_choices'):
             choices.setdefault(row['file_id'],{})[row['language']]={'name':row['name'],'digest':row['digest']}
         suffixes=[r[0] for r in connection.execute('SELECT suffix FROM output_suffixes')]
-        return suffix,receipts,choices,suffixes
+        adoptions={}
+        for row in connection.execute("SELECT * FROM subtitle_adoptions"):
+            adoptions.setdefault(row["file_id"],[]).append(dict(row))
+        return suffix,receipts,choices,suffixes,adoptions
 
     def probe(self,kind,cancellation=None):
         """One collection request, then refresh only changed work IDs."""
@@ -279,8 +282,8 @@ class Catalog:
             self.lock.release()
 
     def inspect_local(self,file_id,local,entries,options):
-        suffix,receipts,choices,suffixes=options
-        state,pair,subtitles=discover(local,self.config.input_roots,suffix,receipts,entries,choices=choices.get(file_id),known_suffixes=suffixes)
+        suffix,receipts,choices,suffixes,adoptions=options
+        state,pair,subtitles=discover(local,self.config.input_roots,suffix,receipts,entries,choices=choices.get(file_id),known_suffixes=suffixes,adopted=adoptions.get(file_id,()))
         if pair:
             pair['media_signature']=media_signature(local)
             pair['id']=fingerprint({'file_id':file_id,'pair':pair['id'],'media':pair['media_signature']})
@@ -517,7 +520,7 @@ class Catalog:
 
     def seasons(self,work):
         with self.db.transaction() as c:
-            return [dict(r) | {'monitored':preference(c,season_key(work,r['season'])),'effective_monitored':preference(c,work) and preference(c,season_key(work,r['season']))} for r in c.execute("""
+            results=[dict(r) | {'monitored':preference(c,season_key(work,r['season'])),'effective_monitored':preference(c,work) and preference(c,season_key(work,r['season']))} for r in c.execute("""
                 SELECT i.season,count(*) AS items,
                     sum(CASE WHEN f.file_count=1 AND f.state='ready' AND f.pending=0
                         AND g.enabled=1 AND g.status='synchronized' AND g.last_success IS NOT NULL THEN 1 ELSE 0 END) AS ready
@@ -530,6 +533,15 @@ class Catalog:
                 WHERE i.work_id=? AND i.available=1 AND i.season IS NOT NULL
                 GROUP BY i.season ORDER BY i.season=0,i.season
             """,(work,))]
+            for result in results:
+                result['monitored_incomplete']=sum(
+                    item_state(c,work,result['season'],r['id'])['effective_monitored'] and r['state']!='already-enhanced'
+                    for r in c.execute("""SELECT i.id,max(f.state) AS state FROM media_items i
+                        JOIN media_links l ON l.item_id=i.id JOIN media_files f ON f.id=l.file_id AND f.available=1
+                        WHERE i.work_id=? AND i.season=? AND i.available=1 AND f.state NOT IN
+                        ('media-unavailable','path-mapping-required','trusted-library-root-required','unsafe-media-path')
+                        GROUP BY i.id""",(work,result['season'])))
+            return results
 
     def item_view(self,c,row,include_job=False):
         files=[{'id':r['id'],'path':r['path'],'state':r['state'],'metadata':decode(r['metadata']),'pair':decode(r['pair']),'subtitles':decode(r['subtitles']),'choices':{choice['language']:{'name':choice['name'],'digest':choice['digest']} for choice in c.execute('SELECT * FROM subtitle_choices WHERE file_id=?',(r['id'],))}} for r in c.execute('SELECT f.* FROM media_files f JOIN media_links l ON l.file_id=f.id WHERE l.item_id=? AND f.available=1 ORDER BY f.id',(row['id'],))]

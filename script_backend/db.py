@@ -137,6 +137,10 @@ MIGRATIONS = (
     INSERT INTO settings VALUES ('manual_processing_authorization','null');
     ALTER TABLE jobs ADD COLUMN history_hidden INTEGER NOT NULL DEFAULT 0;
     """,
+    """
+    CREATE TABLE subtitle_adoptions (file_id TEXT NOT NULL REFERENCES media_files(id), name TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(file_id,digest));
+    INSERT INTO settings VALUES ('backup','{"enabled":true,"interval_days":7,"last_success":null}');
+    """,
 )
 
 

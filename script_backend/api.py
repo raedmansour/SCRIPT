@@ -3,6 +3,11 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict
 from typing import Annotated, Literal
 import sqlite3
+import asyncio
+import os
+from pathlib import Path
+from base64 import b64decode
+from pydantic import BaseModel,Field,SecretStr
 
 from fastapi import FastAPI, APIRouter, Depends, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -39,6 +44,7 @@ class BodyLimit:
     async def __call__(self, scope, receive, send):
         if scope['type']!='http':
             return await self.app(scope,receive,send)
+        limit=180_000_000 if scope.get("path")=="/api/v1/backups/restore" else 14_000_000 if '/upload/' in scope.get('path','') and scope.get('path','').startswith('/api/v1/library/files/') else self.limit
         size = 0
         messages = []
         started = False
@@ -48,7 +54,7 @@ class BodyLimit:
                 if message['type']=='http.disconnect':
                     return
                 size += len(message.get('body',b''))
-                if size > self.limit or len(messages)>1024:
+                if size > limit or len(messages)>1024:
                     return await problem('request_too_large',413)(scope,receive,send)
                 messages.append(message)
                 if not message.get('more_body',False):
@@ -106,6 +112,33 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
     app = FastAPI(title='SCRIPT Backend',version='1.0.0',lifespan=lifespan,
                   responses={code:{'model':ErrorEnvelope} for code in (400,401,403,404,409,413,422,500,503)})
     app.add_middleware(BodyLimit)
+    # Only restoration requires an exclusive request window. Drain any
+    # in-flight authenticated requests before its database replacement.
+    condition=asyncio.Condition()
+    active_requests=0
+    restoring=False
+    @app.middleware('http')
+    async def restore_gate(request,call_next):
+        nonlocal active_requests,restoring
+        exclusive=request.url.path=='/api/v1/backups/restore' and request.method=='POST'
+        async with condition:
+            if restoring:
+                return problem('storage_unavailable',503)
+            if exclusive:
+                restoring=True
+                await condition.wait_for(lambda: active_requests==0)
+            else:
+                active_requests+=1
+        try:
+            return await call_next(request)
+        finally:
+            async with condition:
+                if exclusive:
+                    restoring=False
+                else:
+                    active_requests-=1
+                condition.notify_all()
+
     app.state.service,app.state.manager = service,manager
     app.state.automation,app.state.catalog = automation,catalog
     app.state.ready = False
@@ -144,7 +177,7 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
     bearer = HTTPBearer(auto_error=False)
 
     def local_request(request):
-        return (request.client is not None and request.client.host in ('127.0.0.1','::1') and
+        return (request.client is not None and request.client.host in ('127.0.0.1','::1',*os.environ.get('SCRIPT_LOCAL_PROXY_PEERS','').split(',')) and
                 request.url.hostname in ('127.0.0.1','::1','localhost') and
                 not any(name in request.headers for name in ('forwarded','x-forwarded-for','x-forwarded-host','x-forwarded-proto')))
 
@@ -418,8 +451,45 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
     def cleanup_cache():
         return manager.cache_cleanup()
 
+    class BackupSettings(BaseModel):
+        enabled: bool
+        interval_days: int=Field(ge=1,le=365)
+
+    class BackupPassword(BaseModel):
+        password: SecretStr
+
+    class BackupRestore(BackupPassword):
+        data: str=Field(max_length=179000000)
+        confirmed: Literal[True]
+
+    @protected.get('/backups')
+    def backup_status():
+        return automation.backups.status()
+
+    @protected.put('/backups')
+    def backup_settings(body:BackupSettings):
+        return automation.backups.configure(body.enabled,body.interval_days)
+
+    @protected.post('/backups/export')
+    def backup_export(body:BackupPassword):
+        data=automation.backups.portable(body.password.get_secret_value())
+        return Response(data,media_type='application/octet-stream',headers={'Content-Disposition':'attachment; filename=SCRIPT-portable.scriptbackup'})
+
+    @protected.post('/backups/restore')
+    def backup_restore(body:BackupRestore):
+        try:
+            data=b64decode(body.data,validate=True)
+        except ValueError:
+            fail('invalid_backup')
+        automation.backups.restore(data,body.password.get_secret_value(),manager,automation,background)
+        return {'restored':True}
+
     attach(protected,catalog,automation)
     attach_automation(protected,public,automation,owner,manager)
     app.include_router(public)
     app.include_router(protected)
+    static=os.environ.get('SCRIPT_FRONTEND_DIR')
+    if static:
+        from fastapi.staticfiles import StaticFiles
+        app.mount('/',StaticFiles(directory=static,html=True),name='frontend')
     return app

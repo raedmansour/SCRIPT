@@ -120,11 +120,11 @@ class Discovery:
                 media=map_path(row['path'],decode(row['mappings']),self.service.config.input_roots)
                 media_stat=media_signature(media)
                 media_key=fingerprint({'id':id,'path':str(media),'stat':media_stat})
-                suffix,receipts,choices,suffixes=options
+                suffix,receipts,choices,suffixes,adoptions=options
                 # Reconnection, mapping, source selection and output-policy changes
                 # start a fresh observation context rather than authorizing backlog.
                 context=fingerprint({'media':media_key,'url':row['url'],'mappings':decode(row['mappings']),
-                    'catalog_verified':row['integration_status']=='synchronized','choices':choices.get(id,{}),'suffix':suffix,'known_suffixes':suffixes})
+                    'catalog_verified':row['integration_status']=='synchronized','choices':choices.get(id,{}),'suffix':suffix,'known_suffixes':suffixes,'adoptions':adoptions.get(id,[]),'recovery_version':1})
                 if media.parent not in dirs:
                     dirs[media.parent]=directory_entries(media.parent)
                 entries=dirs[media.parent]
@@ -161,7 +161,7 @@ class Discovery:
             settled=pending and self.clock().timestamp()-epoch_seconds(previous['pending_at'])>=quiet
             # Native/fallback observations require two quiet samples. Owner/manual
             # and baseline checks can use older stat evidence and a post-read check.
-            immediate=origin in ('manual','baseline','startup','selection') and old_enough
+            immediate=origin=='selection' or origin in ('manual','baseline','startup') and old_enough
             if not same and not ((settled and old_enough) or immediate):
                 wait_since=previous['pending_at'] if pending and not settled else stamp
                 self.defer(id,signature,wait_since,effective_origin,effective_epoch,effective_evidence)
@@ -191,7 +191,13 @@ class Discovery:
                 seen=c.execute('SELECT 1 FROM discovery_seen WHERE file_id=? AND media_identity=?',(id,media_key)).fetchone()
                 c.execute('UPDATE media_files SET state=?,pair=?,subtitles=? WHERE id=?',(state,encode(pair),encode(subtitles),id))
                 c.execute('INSERT INTO discovery_files(file_id,context,signature,state,epoch,observed_at) VALUES (?,?,?,?,?,?) ON CONFLICT(file_id) DO UPDATE SET context=excluded.context,signature=excluded.signature,state=excluded.state,epoch=excluded.epoch,observed_at=excluded.observed_at,pending_signature=NULL,pending_at=NULL,pending_origin=NULL,pending_epoch=NULL,pending_evidence=NULL',(id,context,signature,state,current_epoch,stamp))
-                if state in READY_STATES and pair:
+                for category in choices.get(id,{}):
+                    manual=next((r for r in subtitles if r.get('manual_selected') and ('enhanced' if r['enhanced'] else r['language'])==category),None)
+                    if manual:
+                        c.execute('UPDATE subtitle_choices SET name=? WHERE file_id=? AND language=?',(manual['name'],id,category))
+                    else:
+                        c.execute('DELETE FROM subtitle_choices WHERE file_id=? AND language=?',(id,category))
+                if state=='already-enhanced' or state in READY_STATES and pair:
                     c.execute('INSERT OR IGNORE INTO discovery_seen VALUES (?,?,?)',(id,media_key,stamp))
                 if not same or not previous or previous['state']!=state:
                     event_log(c,'eligibility',id,state)

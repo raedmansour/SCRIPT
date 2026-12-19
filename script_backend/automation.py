@@ -40,6 +40,8 @@ class Automation:
         self.next_metadata_probe=0.
         self.next_watcher_retry=0.
         self.started_at=self.iso()
+        from .backups import Backups
+        self.backups=Backups(service)
 
     def iso(self):
         return self.clock().isoformat()
@@ -347,6 +349,10 @@ class Automation:
         self.manager.wake.set()
 
     def tick(self):
+        try:
+            self.backups.tick()
+        except (OSError,ValueError):
+            pass
         config=self.configuration()
         if self.startup_pending:
             with self.lock:
@@ -479,24 +485,83 @@ class Automation:
         self.wake.set()
         return result
 
+    def selection_media(self,file_id):
+        from .catalog_admission import file_row
+        from .media_client import map_path
+        with self.db.transaction() as c:
+            row=file_row(c,file_id)
+            if not row['available'] or not row['work_available'] or not row['enabled']:
+                fail('not_found')
+            media=map_path(row['path'],decode(row['mappings']),self.service.config.input_roots)
+            options=self.catalog.discovery_options(c)
+        return media,options
+
     def select(self,file_id,language,name,digest):
         with self.lock:
-            self.discovery.reconcile([file_id],origin='manual',force=True)
+            media,options=self.selection_media(file_id)
+            if name is not None:
+                _,_,candidates=self.catalog.inspect_local(file_id,media,list(media.parent.iterdir()),options)
+                matches=[r for r in candidates if r['name']==name and r['digest']==digest and r['valid'] and not r['forced']
+                         and (r['language']=='ar' if language=='enhanced' else not r['enhanced'] and r['language']==language)]
+                if len(matches)!=1:
+                    fail('invalid_subtitle_selection')
             with self.db.transaction(True) as c:
-                row=c.execute('SELECT * FROM media_files WHERE id=?',(file_id,)).fetchone()
-                if not row:
-                    fail('not_found')
                 if name is None:
                     c.execute('DELETE FROM subtitle_choices WHERE file_id=? AND language=?',(file_id,language))
                 else:
-                    matches=[s for s in decode(row['subtitles']) if s['name']==name and s['digest']==digest and s['language']==language and s['valid'] and not s['forced'] and not s['enhanced']]
-                    if row['state']=='stabilizing' or len(matches)!=1:
-                        fail('invalid_subtitle_selection')
                     c.execute('INSERT INTO subtitle_choices VALUES (?,?,?,?) ON CONFLICT(file_id,language) DO UPDATE SET name=excluded.name,digest=excluded.digest',(file_id,language,name,digest))
+                    if language=='enhanced':
+                        c.execute('INSERT INTO subtitle_adoptions VALUES (?,?,?) ON CONFLICT(file_id,digest) DO UPDATE SET name=excluded.name',(file_id,name,digest))
             self.discovery.reconcile([file_id],origin='selection',force=True)
             with self.db.transaction() as c:
                 row=c.execute('SELECT state,pair,subtitles FROM media_files WHERE id=?',(file_id,)).fetchone()
                 return {'file_id':file_id,'state':row['state'],'pair':decode(row['pair']),'subtitles':decode(row['subtitles'])}
+
+    def upload(self,file_id,language,filename,data):
+        from .media_subtitles import associated_sidecars
+        from .files import checked_path
+        from script_engine.subtitles import parse_srt,validate_language,read_srt
+        from script_engine.alignment import analyze,PairEvidence
+        from script_engine.storage import output_name,_publish_no_replace
+        import os,re,tempfile
+        if not re.fullmatch(r'[^<>:"/\\|?*\x00-\x1f]{1,240}\.srt',filename,re.I):
+            fail('invalid_subtitle')
+        parsed=parse_srt(data)
+        validate_language(parsed,'ar' if language=='enhanced' else language)
+        with self.lock:
+            media,options=self.selection_media(file_id)
+            directory=checked_path(media.parent,self.service.config.output_roots,directory=True)
+            entries=list(directory.iterdir())
+            if associated_sidecars(media,entries)[1]:
+                fail('invalid_subtitle_selection')
+            if language!='enhanced':
+                _,_,candidates=self.catalog.inspect_local(file_id,media,entries,options)
+                other=next((r for r in candidates if r.get('selected') and not r['enhanced'] and r['language']!=language),None)
+                if other:
+                    reference=read_srt(checked_path(directory/other['name'],self.service.config.input_roots))
+                    analyze(parsed if language=='ar' else reference,reference if language=='ar' else parsed,PairEvidence(True))
+            temp=None
+            try:
+                with tempfile.NamedTemporaryFile(dir=directory,prefix='.script-output-',delete=False) as f:
+                    temp=Path(f.name);f.write(data);f.flush();os.fsync(f.fileno())
+                for version in range(1,10001):
+                    if language=='enhanced':
+                        name=output_name(media.with_suffix('.ar.srt'),options[0],version)
+                    else:
+                        name=f"{media.stem}.{language}.custom"+('' if version==1 else f'.{version}')+'.srt'
+                    if len(name.encode('utf8'))>255:
+                        fail('invalid_subtitle_selection')
+                    try:
+                        _publish_no_replace(temp,directory/name)
+                        break
+                    except FileExistsError:
+                        continue
+                else:
+                    fail('output')
+            finally:
+                if temp:
+                    temp.unlink(missing_ok=True)
+            return self.select(file_id,language,name,parsed.sha256)
 
     def history(self,offset,limit,admissions=False):
         with self.db.transaction() as c:

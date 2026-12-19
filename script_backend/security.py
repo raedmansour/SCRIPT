@@ -59,7 +59,23 @@ class Config:
         key = secret_setting('SCRIPT_ENCRYPTION_KEY')
         token = secret_setting('SCRIPT_OWNER_TOKEN')
         if not key:
-            raise ValueError('Vault key is required')
+            if os.environ.get('SCRIPT_MANAGED_VAULT')!='1':
+                raise ValueError('Vault key is required')
+            from .db import Database
+            directory=Database(Path(os.environ['SCRIPT_DATA_DIR'])).directory
+            path=directory/'vault.key'
+            if not path.exists():
+                if (directory/'script.sqlite3').exists():
+                    raise ValueError('Existing database requires its original vault key')
+                try:
+                    fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
+                    with os.fdopen(fd,'wb') as f:
+                        f.write(Fernet.generate_key());f.flush();os.fsync(f.fileno())
+                except FileExistsError:
+                    pass
+            if path.is_symlink() or (os.name!='nt' and path.stat().st_mode&0o077):
+                raise ValueError('Vault key must be private')
+            key=path.read_text(encoding='ascii').strip()
         return cls(Path(os.environ.get('SCRIPT_DATA_DIR', Path.home() / '.script-data')), key, token,
                    roots('SCRIPT_INPUT_ROOTS'), roots('SCRIPT_OUTPUT_ROOTS'),
                    tuple(x.rstrip('/') for x in os.environ.get('SCRIPT_ALLOWED_ENDPOINTS', '').split(',') if x),

@@ -52,6 +52,11 @@ class Choice(StrictModel):
     digest: str|None=Field(default=None,pattern=r'^[a-f0-9]{64}$')
 
 
+class SubtitleUpload(StrictModel):
+    filename: str=Field(max_length=260)
+    data: str=Field(max_length=13333336)
+
+
 class Priority(StrictModel):
     priority: bool
 
@@ -184,8 +189,17 @@ def attach(router,public,automation,owner,manager):
         return automation.admit(body.model_dump(),actor)
 
     @router.put('/library/files/{id}/selection/{language}')
-    def select(id:str,language:Literal['ar','en'],body:Choice):
+    def select(id:str,language:Literal['enhanced','ar','en'],body:Choice):
         return automation.select(id,language,body.name,body.digest)
+
+    @router.post('/library/files/{id}/upload/{language}')
+    def upload(id:str,language:Literal['enhanced','ar','en'],body:SubtitleUpload):
+        try:
+            data=b64decode(body.data,validate=True)
+        except (ValueError,BinasciiError):
+            from .service import fail
+            fail('invalid_subtitle')
+        return automation.upload(id,language,body.filename,data)
 
     @router.put('/jobs/{id}/priority',response_model=JobView)
     def priority(id:str,body:Priority):

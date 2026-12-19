@@ -227,3 +227,51 @@ This checkpoint supersedes the separate manual paid-processing grant and scope c
 - The Sopranos S02E06 (The Happy Wanderer) is correctly incompatible. Both discovered SRT paths are accessible and parse into 753 cues, with identical timing from 9.504 to 3050.179 seconds. Both files have identical SHA-256 content, fcc7b1a8c29376cda9ca94539b4c75b75c428df79e90ef7df5157719bba7628b, and contain Arabic letters but zero Latin letters. The English-labeled file is Arabic content. The existing language validation rejects it before temporal alignment. S02E05 and S02E07 have distinct valid language tracks and reliable alignment. No compatibility rule or subtitle file was changed.
 - Focused automation, catalog, backend and authenticated Arabic/English browser checks passed, including direct retry, disabled legacy approval flags, versioned reprocess, duplicates, downloaded visibility, independent library state, scroll restoration and monitoring. Type checking and production build passed. The existing local frontend and restarted backend returned HTTP 200; the owner-account initialization status remained true. The owner browser was minimized, preventing direct authenticated visual inspection, so the authenticated headless fixtures supplied the UI verification.
 - The existing runtime inventory exposes 7 downloaded series from 21 registered catalog works and 5 downloaded movies from 9 registered catalog works. All three integrations remain synchronized. Nine protected database record groups and four original/generated subtitle file hashes matched pre-stage values. DeepSeek Flash, USD 2 monthly limit, Manual mode, five saved monitoring preferences, two completed jobs, 203 usage records and 182 cache entries are preserved. No paid provider request or additional expenditure occurred. SCRIPT remains running at http://127.0.0.1:5151/ pending owner acceptance.
+
+## Stage 06.03 — Subtitle recovery, backups and production Docker
+
+Discovery validates trusted media sidecars as SRT with nonempty, ordered cues and the expected language. Valid NOIR versions count once per media file, even after a rename, deleted earlier revision, or database loss. Recorded publications retain their receipts. Recovered and manually adopted files carry local recognition status and do not establish AI linguistic quality. The Subtitle Details dialog offers independent Automatic, manual selection, and SRT upload for enhanced Arabic, original Arabic and original English. Uploaded sidecars use unique names beside media and never replace existing files. Selecting or uploading does not launch processing. Explicit Reprocess remains available when compatible source files exist. Season details remember the last monitored downloaded season and otherwise prioritize monitored incomplete seasons.
+
+### Production deployment
+
+Prerequisites are Docker Engine, Compose, a writable media mount, and network connectivity to Sonarr, Radarr and Bazarr. The verified Windows Docker Desktop installation uses the existing external network 'server_jelly-net', media host path 'E:/data/media' mounted at '/data/media', and gateway '172.18.0.1' for trusted loopback HTTP. Adapt those example values for another host. The Compose port is bound to 127.0.0.1 only. Use HTTPS for remote access.
+
+From the repository, run:
+
+    Copy-Item .env.example .env
+    docker compose -p script up -d --build
+    docker compose -p script ps
+
+Open http://127.0.0.1:5151/. The managed vault is generated on a fresh installation and stored with the database in the 'script_script-data' volume at '/app-data'. Backups use the separately mountable 'script_script-backups' volume at '/backups'. Set SCRIPT_BACKUP_PATH to a dedicated accessible host directory if desired. The container runs as UID 1000. Ensure mounted media and backup locations are accessible to that UID. SCRIPT_ALLOW_INFERENCE defaults to 0 during infrastructure acceptance. Set it to 1 only when ready to permit explicit configured processing.
+
+Existing integration LAN URLs and credentials were retained during migration. The Sonarr and Radarr mappings now point to '/data/media/tv' and '/data/media/movies'; Bazarr uses both. On another host, update the saved integration paths in Settings to match its trusted mounts.
+
+Update and recreate safely:
+
+    docker compose -p script up -d --build
+    docker compose -p script restart
+    docker compose -p script down
+    docker compose -p script up -d
+
+Deleting the container leaves named volumes intact. Deleting volumes or using 'docker compose down -v' destroys persistent application or backup storage. Do not use that operation during updates or rollback.
+
+### Backup and recovery
+
+Settings > Backup & Restore provides an authenticated password-encrypted portable export and restore. Automatic backups are enabled by default every seven days, retaining four successful automatic archives. Local automatic archives are authenticated-encrypted with the installation vault key. Preserve that key securely and independently if relying on these archives. Portable exports are encrypted with a password-derived key and carry the vault material needed to restore credentials. Preserve the password separately. No media or subtitle sidecars are included. Protect media storage independently.
+
+On a fresh installation, create a temporary local owner account, sign in, and restore a portable archive through Settings using its password. Confirm replacement. A pre-restore backup is created, active processing prevents restore, sessions are revoked, and restored queued jobs are held. Sign in using the restored owner credentials and update trusted roots or mappings if the system changed. Restore local automatic archives using the original vault key; a portable export is the simpler option across machines. Without an archive, configure the integrations and media roots and run discovery. Existing valid NOIR sidecars are recovered locally, but historical usage and credentials cannot be reconstructed. Backup archives stored solely on a formatted operating system drive cannot protect against loss of that drive. Keep portable exports on separately protected storage.
+
+### Migration and rollback
+
+The owner installation was migrated using a consistent SQLite snapshot and its existing vault key, after verifying a recoverable encrypted pre-migration backup in '.script-data/backups'. The original host database and key remain at '.script-data'. Production uses separate Docker volumes and has passed a restart check. The host service is stopped. To roll back, stop the Docker container first:
+
+    docker compose -p script stop
+    $env:SCRIPT_DATA_DIR = (Resolve-Path .script-data).Path
+    $env:SCRIPT_ENCRYPTION_KEY_FILE = (Resolve-Path .script-data/vault.key).Path
+    $env:SCRIPT_ALLOW_LOCAL_SETUP = '1'
+    $env:SCRIPT_ALLOW_INFERENCE = '0'
+    .venv\Scripts\python.exe -m script_backend --port 8765
+
+In a second shell, run 'npm run dev' and open the original URL. The original database is the pre-migration state, so export any desired newer production data before rollback. Keep both storage locations independent.
+
+Acceptance: The actual S02E01 remaining unnumbered file matches the SHA-256 of the historical numbered publication and is recognized as recovered without altering either receipt. Production startup and restart retain three historical jobs, 279 usage records, 256 encrypted batch entries, owner account, integrations, manual mode, DeepSeek Flash and USD 2 monthly budget. All three integrations authenticated successfully. Isolated authenticated Arabic/English responsive movie and episode browser tests, backup restore, four-file retention and fresh NOIR recovery passed. No paid provider calls were made. Direct authenticated owner browser verification is subject to session availability.

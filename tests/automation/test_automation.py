@@ -341,6 +341,66 @@ class AutomationTests(TestCase):
         self.assertEqual(self.catalog.overview()['enhanced'],1)
         self.assertEqual(self.catalog.work('sonarr:1')['summary']['enhanced'],1)
 
+    def test_stage0603_renamed_output_and_manual_upload(self):
+        ar,en=self.ready('Show');self.sync()
+        file_id='sonarr:file:20'
+        for index in range(2):
+            job=self.admit(self.request('recovery-'+str(index),reprocess=bool(index)))['accepted'][0]['job_id']
+            self.assertEqual(self.manager.claim(),job);self.manager.run(job)
+            self.observe(file_id)
+        with self.service.db.transaction() as c:
+            history=[tuple(r) for r in c.execute('SELECT * FROM usage ORDER BY id')]
+        first=self.media/'Show.ar.NOIR.srt';second=self.media/'Show.ar.NOIR.2.srt'
+        remaining=second.read_bytes()
+        first.unlink();second.rename(first)
+        sent=len(self.ai.requests)
+        self.observe(file_id)
+        self.assertEqual(self.state(),'already-enhanced')
+        self.assertEqual(self.catalog.overview()['enhanced'],1)
+        self.assertEqual(first.read_bytes(),remaining)
+        self.assertFalse(second.exists())
+        self.automatic()
+        self.assertEqual(len(self.manager.list()),2)
+        self.automation.upload(file_id,'enhanced','outside.srt',ar.read_bytes())
+        self.assertEqual(first.read_bytes(),remaining)
+        self.assertTrue(second.exists())
+        self.automation.upload(file_id,'ar','arabic.srt',ar.read_bytes())
+        self.automation.upload(file_id,'en','english.srt',en.read_bytes())
+        choices=self.catalog.detail('sonarr:item:10')['files'][0]['choices']
+        self.assertEqual(set(choices),{'enhanced','ar','en'})
+        self.assertEqual(choices['ar']['name'],'Show.ar.custom.srt')
+        self.assertEqual(choices['en']['name'],'Show.en.custom.srt')
+        self.assertEqual(choices['enhanced']['name'],second.name)
+        with self.assertRaises(EngineError):
+            self.automation.upload(file_id,'enhanced','bad.srt',b'bad')
+        self.restart()
+        self.assertEqual(self.catalog.detail('sonarr:item:10')['files'][0]['choices'],choices)
+        for category in choices:
+            self.automation.select(file_id,category,None,None)
+        self.assertEqual(self.catalog.detail('sonarr:item:10')['files'][0]['choices'],{})
+        self.assertEqual(self.state(),'already-enhanced')
+        with self.service.db.transaction() as c:
+            self.assertEqual(history,[tuple(r) for r in c.execute('SELECT * FROM usage ORDER BY id')])
+        self.assertEqual(len(self.ai.requests),sent)
+
+    def test_stage0603_fresh_recovery_invalid_and_adoption(self):
+        self.add('Show','ar','ar.NOIR.3')
+        self.add('Show','ar','ar.NOIR.4')
+        self.add('Second','en','ar.NOIR')
+        ar,en=self.ready('Second')
+        self.sync()
+        self.assertEqual(self.state(),'already-enhanced')
+        self.assertEqual(self.catalog.overview()['enhanced'],1)
+        self.assertEqual(self.catalog.detail('sonarr:item:12')['state'],'output-unverified')
+        file=self.catalog.detail('sonarr:item:12')['files'][0]
+        candidate=next(r for r in file['subtitles'] if r['name']==ar.name)
+        self.automation.select(file['id'],'enhanced',candidate['name'],candidate['digest'])
+        self.assertEqual(self.catalog.detail('sonarr:item:12')['state'],'already-enhanced')
+        self.assertFalse(next(r for r in self.catalog.detail('sonarr:item:12')['files'][0]['subtitles'] if r['name']==ar.name).get('output_status')!='adopted')
+        self.assertEqual(self.catalog.overview()['enhanced'],2)
+        self.assertEqual(self.manager.list(),[])
+        self.assertEqual(self.ai.requests,[])
+
     def test_backlog_mode_switch_restart_and_manual_scan(self):
         self.ready('Show')
         self.sync()
@@ -405,7 +465,8 @@ class AutomationTests(TestCase):
         self.assertEqual(self.state(),'ready')
         ar.write_bytes(ar.read_bytes().replace('عبارة'.encode(),'جملة'.encode()))
         self.observe(file['id'])
-        self.assertEqual(self.state(),'selection-invalid')
+        self.assertEqual(self.state(),'ready')
+        self.assertEqual(self.catalog.detail('sonarr:item:10')['files'][0]['choices']['ar']['name'],'Show.ara.srt')
         self.automation.select(file['id'],'ar',None,None)
         self.assertEqual(self.state(),'ambiguous')
 

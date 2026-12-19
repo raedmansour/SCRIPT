@@ -587,3 +587,20 @@ tbody tr:hover {
 .discovery-note { display: flex; align-items: center; gap: 10px; padding: 12px 14px; margin-block-start: 16px; border: 1px solid var(--border); border-radius: 8px; color: var(--text-secondary); font-size: 13px; line-height: 1.6; }
 .discovery-note svg { flex-shrink: 0; color: var(--accent); }
 @media(max-width: 530px) { .discovery-form .field-control { inline-size: 100%; justify-content: flex-start; } }
+
+.subtitle-dialog {width:min(800px,calc(100vw - 24px));display:flex;flex-direction:column;overflow:hidden;}
+.subtitle-dialog .dialog-head,.subtitle-dialog .dialog-actions {flex-shrink:0;}
+.subtitle-dialog-body {overflow:auto;min-height:0;padding:16px 24px;}
+.subtitle-groups {display:flex;flex-direction:column;gap:16px;}
+.subtitle-group-head {display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:8px;}
+.subtitle-group-head h3 {font-size:15px;}
+.subtitle-upload {position:relative;cursor:pointer;min-height:32px;padding:5px 10px;font-size:12px;}
+.subtitle-upload input {position:absolute;inset:0;opacity:0;width:100%;cursor:pointer;}
+.subtitle-upload:focus-within {outline:2px solid var(--border-strong);}
+.subtitle-choice {width:100%;display:flex;align-items:center;gap:10px;text-align:start;padding:8px 11px;border:1px solid var(--border);border-radius:7px;margin-bottom:4px;background:transparent;color:inherit;min-height:36px;}
+.subtitle-choice.selected {border-color:var(--accent);background:var(--accent-soft);}
+.subtitle-choice small {margin-inline-start:auto;color:var(--muted);text-align:end;}
+.subtitle-choice:disabled {opacity:.65;cursor:default;}
+.subtitle-choice .subtitle-name {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;direction:ltr;}
+
+.subtitle-adopt {width:100%;max-width:320px;margin-top:4px;}

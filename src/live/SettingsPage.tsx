@@ -11,7 +11,7 @@ import {DurationInput} from '../components/ui/DurationInput';
 import {validDuration,type DurationUnit} from '../lib/durations';
 import {Dialog} from '../components/ui/Dialog';
 import {backend} from '../services/backend.service';
-import {ApiError} from '../services/api';
+import {ApiError,api} from '../services/api';
 import {useRemote} from '../hooks/useRemote';
 import type {Automation,Settings as BackendSettings,Status,Provider} from '../types/backend';
 import {Notice,useAction} from './common';
@@ -36,6 +36,37 @@ function MediaFolders(){
  const {t}=useI18n();const roots=useRemote(backend.roots,'roots');const [folder,setFolder]=useState('');const action=useAction(roots.refresh);
  return <Panel title={t('Media Folders')} icon={Folder}><div className="form-body"><Notice error={roots.error} loading={!roots.data}/>{roots.data?.input_roots.map(root=><div className="integration-status" key={root}><bdi>{root}</bdi>{roots.data?.editable_roots.includes(root)&&<Button small busy={action.busy} onClick={()=>action.run(()=>backend.saveRoots(roots.data!.editable_roots.filter(r=>r!==root)))}>{t('Remove')}</Button>}</div>)}<Input label={t('Local Path')} dir="ltr" value={folder} onChange={e=>setFolder(e.target.value)}/><div className="form-actions"><Button disabled={!folder.trim()||!roots.data} busy={action.busy} onClick={async()=>{if(await action.run(()=>backend.saveRoots([...roots.data!.editable_roots,folder.trim()])))setFolder('')}}>{t('Authorize folder')}</Button></div></div></Panel>
 }
+function BackupSettings(){
+ const {t,date}=useI18n();
+ const state=useRemote(()=>api<{enabled:boolean;interval_days:number;last_success:string|null}>('/backups'),'backup-settings');
+ const [password,setPassword]=useState(''),[file,setFile]=useState<File|null>(null),[mode,setMode]=useState<'export'|'restore'|null>(null);
+ const action=useAction(state.refresh);
+ const close=()=>{setMode(null);setPassword('');setFile(null)};
+ const transfer=async()=>{
+   if(mode==='export'){
+     const response=await fetch('/api/v1/backups/export',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-Script-Request':'1'},body:JSON.stringify({password})});
+     if(!response.ok)throw new ApiError('invalid_backup',response.status);
+     const url=URL.createObjectURL(await response.blob());const link=document.createElement('a');link.href=url;link.download='SCRIPT-'+new Date().toISOString().slice(0,10)+'.scriptbackup';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+   }else if(file){
+     if(file.size>128*1024*1024)throw new ApiError('invalid_backup',400);
+     const data=await new Promise<string>((resolve,reject)=>{const reader=new FileReader();reader.onerror=reject;reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.readAsDataURL(file)});
+     await api('/backups/restore','POST',{data,password,confirmed:true});window.location.reload();
+   }
+   close();return true;
+ };
+ const value=state.data;
+ return <Panel title={t('Backup & Restore')} icon={ShieldCheck}><div className="form-body">
+   <Notice error={state.error} loading={!value}/>
+   {value&&<><Field label={t('Automatic Backup')}><Switch label={t('Automatic Backup')} checked={value.enabled} onChange={enabled=>void action.run(()=>api('/backups','PUT',{enabled,interval_days:value.interval_days}))}/></Field>
+   <Field label={t('Backup interval')}><select aria-label={t('Backup interval')} value={value.interval_days} onChange={e=>void action.run(()=>api('/backups','PUT',{enabled:value.enabled,interval_days:Number(e.target.value)}))}>{Array.from(new Set([1,7,14,30,value.interval_days])).sort((a,b)=>a-b).map(n=><option key={n} value={n}>{n} {t('Days')}</option>)}</select></Field>
+   <Field label={t('Last Backup')}><span>{value.last_success?date(value.last_success):t('Unknown')}</span></Field></>}
+   <div className="form-actions"><Button onClick={()=>setMode('export')}>{t('Create Backup')}</Button><Button onClick={()=>setMode('restore')}>{t('Restore Backup')}</Button></div>
+   <Dialog open={mode!==null} onChange={open=>{if(!open&&!action.busy)close()}} title={t(mode==='restore'?'Restore Backup':'Create Backup')} description={t(mode==='restore'?'Replace current application data with the selected backup. You will sign in again.':'Use a password to protect the portable backup.')}>
+     <div className="form-body">{mode==='restore'&&<Input label={t('Backup file')} type="file" accept=".scriptbackup" onChange={e=>setFile(e.target.files?.[0]||null)}/>}<Input label={t('Backup password')} type="password" value={password} onChange={e=>setPassword(e.target.value)} autoComplete="off"/></div>
+     <div className="dialog-actions"><Button disabled={action.busy} onClick={close}>{t('Cancel')}</Button><Button variant={mode==='restore'?'danger':'primary'} busy={action.busy} disabled={password.length<8||mode==='restore'&&!file} onClick={()=>void action.run(transfer)}>{t(mode==='restore'?'Restore Backup':'Create Backup')}</Button></div>
+   </Dialog>
+ </div></Panel>
+}
 function GeneralForm({status,settings,providers,refresh}:{status:Status;settings:BackendSettings;providers:Provider[];refresh:()=>void}){
  const {t,date,language,setLanguage}=useI18n();const initial={automation:status.settings,suffix:settings.preferences.suffix,concurrency:settings.preferences.concurrency};
  const [saved,setSaved]=useState<General>(initial),[draft,setDraft]=useState<General>(initial),[scanUnit,setScanUnit]=useState(unitFor(initial.automation.scan_minutes)),[retryUnit,setRetryUnit]=useState(unitFor(initial.automation.retry_minutes)),[imported,setImported]=useState<General|null>(null);
@@ -50,6 +81,7 @@ function GeneralForm({status,settings,providers,refresh}:{status:Status;settings
  <MediaFolders/>
  <Panel title={t('File management')} icon={FileText}><div className="form-body"><Field label={t('Output suffix')}><Input aria-label={t('Output suffix')} value={draft.suffix} dir="ltr" onChange={e=>setDraft(d=>({...d,suffix:e.target.value}))}/></Field><div className="file-example"><FileText size={19}/><div><small>{t('Output filename')}</small><code dir="ltr">Series.S01E01.ar.{draft.suffix||'NOIR'}.srt</code></div></div></div></Panel>
  <AccountSettings/>
+ <BackupSettings/>
  <Panel title={t('Preferences backup')} icon={FileText}><div className="form-body"><div className="form-actions"><Button onClick={download}>{t('Export preferences')}</Button><Button onClick={()=>fileRef.current?.click()}>{t('Import preferences')}</Button><input hidden type="file" ref={fileRef} accept=".json,application/json" onChange={async e=>{const file=e.target.files?.[0];e.target.value='';if(!file)return;await action.run(async()=>{if(file.size>100000)throw new ApiError('Invalid preferences file',400);setImported(importGeneral(await file.text()));return true},'')}}/></div></div></Panel>
  <section className="panel"><details><summary className="config-summary"><SlidersHorizontal size={18}/>{t('Advanced Settings')}</summary><div className="form-body discovery-form">{advanceFields.map(([key,min,max])=><Field key={key} label={t(key)}><Input aria-label={t(key)} type="number" min={min} max={max} value={a[key]} onChange={e=>patch({[key]:e.target.valueAsNumber})}/></Field>)}{providers.map(p=><Field key={p.id} label={`${t('Provider concurrency')} - ${p.kind}`}><Input type="number" min={1} max={4} value={a.provider_limits[p.id]||1} onChange={e=>patch({provider_limits:{...a.provider_limits,[p.id]:e.target.valueAsNumber}})}/></Field>)}</div></details></section>
  <Dialog open={!!imported} onChange={open=>{if(!open)setImported(null)}} title={t('Review imported preferences')} description={t('Review these values before applying them to the draft. Save Changes will persist the draft.')}>

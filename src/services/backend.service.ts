@@ -20,8 +20,13 @@ export const backend={
  monitorItem:(id:string,monitored:boolean)=>api('/library/items/'+segment(id)+'/monitor','PUT',{monitored}),
  overview:()=>get<{series:number;movies:number;total:number;ready:number;remaining:number;enhanced:number;missing:number;unavailable:number;inaccessible:number}>('/library/overview'),
  items:(work:string,offset=0,season?:number,signal?:AbortSignal)=>get<Item[]>(`/library/works/${segment(work)}/items?offset=${offset}&limit=50${season!==undefined?'&season='+season:''}`,signal),
- seasons:(work:string)=>get<({season:number;items:number;ready:number}&Monitoring)[]>(`/library/works/${segment(work)}/seasons`),
+ seasons:(work:string)=>get<({season:number;items:number;ready:number;monitored_incomplete:number}&Monitoring)[]>(`/library/works/${segment(work)}/seasons`),
  select:(id:string,language:string,name:string|null,digest:string|null)=>api(`/library/files/${segment(id)}/selection/${language}`,'PUT',{name,digest}),
+ upload:async(id:string,category:string,file:File)=>{
+   if(file.size>10000000||!file.name.toLowerCase().endsWith('.srt'))throw new ApiError('invalid_subtitle',400);
+   const data=await new Promise<string>((resolve,reject)=>{const reader=new FileReader();reader.onerror=reject;reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.readAsDataURL(file)});
+   return api(`/library/files/${segment(id)}/upload/${category}`,'POST',{filename:file.name,data});
+ },
  preview:(scope:Scope)=>api<Preview>('/automation/scope-preview','POST',scope),
  direct:(scope:Scope,request_id:string)=>api<Admission>('/automation/admit','POST',{...scope,request_id}),
  jobs:(offset=0)=>get<Job[]>(`/jobs?offset=${offset}&limit=50&queue=true`),

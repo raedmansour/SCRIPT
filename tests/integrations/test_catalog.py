@@ -142,11 +142,11 @@ class IntegrationTests(TestCase):
             self.assertEqual(discover(video,(root,),'NOIR',{})[0],'ambiguous')
             extra.unlink()
             output=subtitle('Film.ar.NOIR.2.srt','مرحبا')
-            self.assertEqual(discover(video,(root,),'NOIR',{})[0],'output-unverified')
+            self.assertEqual(discover(video,(root,),'NOIR',{})[0],'already-enhanced')
             receipts={str(output):{'sha256':file_hash(output),'hashes':[file_hash(ar),file_hash(en)]}}
             self.assertEqual(discover(video,(root,),'NOIR',receipts)[0],'already-enhanced')
             subtitle('Film.ar.srt','أهلا')
-            self.assertEqual(discover(video,(root,),'NOIR',receipts)[0],'enhanced-stale')
+            self.assertEqual(discover(video,(root,),'NOIR',receipts)[0],'already-enhanced')
 
     def test_client_authentication_and_pagination(self):
         from script_backend.media_client import Client, endpoint
@@ -291,6 +291,7 @@ class IntegrationTests(TestCase):
                 return super().send(request,cancellation)
         with TemporaryDirectory() as tmp:
             root=Path(tmp); url='http://sonarr:8989'; transport=Partial()
+            (root/'Show.mkv').touch()
             config=Config(root/'data',Fernet.generate_key().decode(),'owner-'+'x'*40,(root,),(root,),(),False,(url,))
             with TestClient(create_app(config,integration_transport_factory=lambda _:transport,background=False)) as client:
                 token=client.post('/api/v1/auth/session',json={'owner_token':config.owner_token}).json()['token']
