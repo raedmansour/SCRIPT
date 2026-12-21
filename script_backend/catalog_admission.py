@@ -119,7 +119,7 @@ class CatalogAdmission:
             if old is not None:
                 return old
             if not self.service.config.inference_enabled:
-                fail(ErrorCode.UNAUTHORIZED)
+                fail('inference_disabled')
             files,result=self.files(connection,request)
             pairs={}
             for file_id,item_ids in files.items():

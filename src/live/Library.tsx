@@ -15,6 +15,7 @@ import type {Media} from '../types/media';
 import type {LibraryPresentation} from './Layout';
 import {Notice,useAction} from './common';
 import {ApiError} from '../services/api';
+import {uid} from '../lib/formatters';
 import {JobList} from './Activity';
 import {Progress} from '../components/ui/Progress';
 import {Status} from '../components/ui/Status';
@@ -201,7 +202,7 @@ function TitleDetails({id,kind}:{id:string;kind:'series'|'movies'}){
   const process=async(scope:Scope)=>{
     await action.run(async()=>{
       const key='script-direct:'+JSON.stringify(scope);let request=localStorage.getItem(key);
-      if(!request){request=crypto.randomUUID();localStorage.setItem(key,request)}
+      if(!request){request=uid();localStorage.setItem(key,request)}
       const result=await backend.direct(scope,request);localStorage.removeItem(key);
       if(!result.accepted.length)throw new ApiError(result.blocked[0]?.code||result.skipped[0]?.code||'missing_prerequisites',400);
       window.dispatchEvent(new Event('script-queue-change'));return result;

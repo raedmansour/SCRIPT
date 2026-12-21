@@ -454,8 +454,10 @@ class Service:
         return [item['job_id'] for item in result['accepted']]
 
     def admit_transaction(self,connection,scope_id,*,actor,approved,allow_paid=False,reprocess=False,acknowledge_unmatched=False,automatic=False,partial=False,direct=False):
-        if not approved or not self.config.inference_enabled:
+        if not approved:
             fail(ErrorCode.UNAUTHORIZED)
+        if not self.config.inference_enabled:
+            fail('inference_disabled')
         scope = connection.execute('SELECT * FROM scopes WHERE id=?',(scope_id,)).fetchone()
         active = setting(connection,'active')
         prefs = setting(connection,'preferences')

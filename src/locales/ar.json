@@ -602,6 +602,8 @@
   "secure_connection_required": "يلزم اتصال HTTPS أو اتصال محلي موثوق.",
   "backend_unavailable": "الخادم الخلفي غير متاح.",
   "request_failed": "فشل الطلب.",
+  "client_action_failed": "تعذر على المتصفح إكمال الإجراء. أعد تحميل الصفحة وحاول مجددًا.",
+  "inference_disabled": "معالجة الذكاء الاصطناعي معطلة على الخادم.",
   "request_cancelled": "انتهت مهلة الطلب أو تم إلغاؤه.",
   "automatic_policy_changed": "تغيرت السياسة التلقائية، أعد تفويضها.",
   "automatic_pricing_currency": "يجب أن تطابق عملة التسعير التلقائي عملة الميزانية.",

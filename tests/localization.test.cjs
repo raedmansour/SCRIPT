@@ -10,4 +10,9 @@ assert.equal(translateDisplay('ar','Simulated export: Silo.S02E08.ar.NOIR.srt'),
 assert.equal(translateDisplay('ar','Demo scan complete · 12 titles checked'),'اكتمل الفحص التجريبي · عدد الأعمال: 12');
 assert.equal(translate('ar','Silo.S02E08.ar.NOIR.srt'),'Silo.S02E08.ar.NOIR.srt');
 assert.equal(translate('ar','toString'),'toString');
+for(const language of ['en','ar']) {
+  assert.notEqual(translate(language,'inference_disabled'),'inference_disabled');
+  assert.notEqual(translate(language,'client_action_failed'),translate(language,'request_failed'));
+  assert.notEqual(translate(language,'client_action_failed'),translate(language,'inference_disabled'));
+}
 console.log(`PASS ${Object.keys(en).length} matching locale keys, placeholder parity, interpolation, legacy messages and filename preservation`);

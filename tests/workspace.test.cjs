@@ -2,8 +2,18 @@
 const fs=require('node:fs'),path=require('node:path'),Module=require('node:module'),assert=require('node:assert/strict');
 let ts;try{ts=require('typescript')}catch{ts=require(process.env.TYPESCRIPT_PATH||'typescript')}
 require.extensions['.ts']=(mod,filename)=>mod._compile(ts.transpileModule(fs.readFileSync(filename,'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,filename);
-const {reducer,defaults}=require('../src/services/workspace.service.ts');const {outputName,validSuffix,episodes}=require('../src/lib/formatters.ts');const {inspectSrt}=require('../src/services/subtitle.service.ts');const {validUrl}=require('../src/services/integration.service.ts');
+const {reducer,defaults}=require('../src/services/workspace.service.ts');const {outputName,validSuffix,episodes,uid}=require('../src/lib/formatters.ts');const {inspectSrt}=require('../src/services/subtitle.service.ts');const {validUrl}=require('../src/services/integration.service.ts');
 let passed=0;function test(name,fn){fn();passed++;console.log('PASS',name)}
+test('Secure UUID v4 generation without randomUUID on LAN HTTP',()=>{
+  const original=Object.getOwnPropertyDescriptor(globalThis,'crypto');
+  const webcrypto=require('node:crypto').webcrypto;
+  Object.defineProperty(globalThis,'crypto',{configurable:true,value:{getRandomValues:bytes=>webcrypto.getRandomValues(bytes)}});
+  try {
+    const ids=Array.from({length:100},uid);
+    for(const id of ids)assert.match(id,/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+    assert.equal(new Set(ids).size,ids.length);
+  } finally {Object.defineProperty(globalThis,'crypto',original)}
+});
 test('Filename rules and suffix validation',()=>{assert.equal(outputName('House of the Dragon','S01E01','NOIR'),'House.of.the.Dragon.S01E01.ar.NOIR.srt');assert.equal(outputName('Aftersun','Movie','NOIR'),'Aftersun.ar.NOIR.srt');assert(!validSuffix('../bad'));assert(validSuffix('NOIR-v2'))});
 test('Initial jobs are eligible and not already completed',()=>{const s=defaults();for(const j of s.queue){const m=s.media.find(x=>x.id===j.mediaId);assert(episodes(m).includes(j.episode));assert(!m.completed.includes(j.episode))}});
 test('Duplicate jobs and missing files are rejected',()=>{let s=defaults();const before=s.queue.length;s=reducer(s,{type:'enqueue',mediaId:'silo',codes:['S02E08']});assert.equal(s.queue.length,before);s=reducer(s,{type:'enqueue',mediaId:'chad',codes:['S01E01']});assert.equal(s.queue.length,before);s=reducer(s,{type:'enqueue',mediaId:'silo',codes:['S02E09','S02E09']});assert.equal(s.queue.length,before+1)});

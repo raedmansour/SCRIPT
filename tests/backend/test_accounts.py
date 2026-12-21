@@ -88,6 +88,32 @@ class AccountTests(TestCase):
             with TestClient(create_app(self.config,background=False),base_url=lan,client=('192.0.2.1',50000)) as remote:
                 self.assertEqual(self.login(remote,headers=headers).status_code,403)
 
+    def test_processing_disabled_error_and_csrf_on_localhost_and_lan(self):
+        with self.client() as local:
+            self.assertEqual(self.setup_owner(local).status_code,201)
+        for origin,peer in ((BASE,'127.0.0.1'),('http://192.168.1.10:5151','172.18.0.1')):
+            with self.subTest(origin=origin), patch.dict('os.environ',{'SCRIPT_LOCAL_HTTP_HOSTS':'192.168.1.10','SCRIPT_LOCAL_PROXY_PEERS':'172.18.0.1'}):
+                app=create_app(self.config,background=False)
+                with TestClient(app,base_url=origin,client=(peer,50000)) as client:
+                    headers={'Origin':origin,'X-Script-Request':'1'}
+                    automation=app.state.automation
+                    path='/api/v1/automation/admit'
+                    requests=[{'kind':'episode','item_ids':['sonarr:item:3'],'request_id':'00000000-0000-4000-8000-000000000003'},
+                              {'kind':'season','work_ids':['sonarr:1'],'season':2,'request_id':'00000000-0000-4000-8000-000000000002'}]
+                    self.assertEqual(client.post(path,headers=headers,json=requests[0]).status_code,401)
+                    self.assertEqual(self.login(client,headers=headers).status_code,200)
+                    with patch.object(automation,'scope_file_ids',return_value=[]), patch.object(automation.discovery,'reconcile'):
+                        for request in requests:
+                            rejected=client.post(path,headers=headers,json=request)
+                            self.assertEqual(rejected.status_code,403)
+                            self.assertEqual(rejected.json()['error']['code'],'inference_disabled')
+                            csrf=client.post(path,headers={'Origin':'http://wrong.example','X-Script-Request':'1'},json=request)
+                            self.assertEqual(csrf.status_code,403)
+                            self.assertEqual(csrf.json()['error']['code'],'csrf_rejected')
+                    with app.state.service.db.transaction() as db:
+                        self.assertEqual(db.execute('SELECT count(*) FROM jobs').fetchone()[0],0)
+                        self.assertEqual(db.execute('SELECT count(*) FROM admissions').fetchone()[0],0)
+
     def test_one_character_password(self):
         with self.client() as c:
             self.assertEqual(self.setup_owner(c,password='x').status_code,201)

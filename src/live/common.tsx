@@ -27,7 +27,11 @@ export function useAction(refresh?:()=>void){
   if(pending.current)return undefined;
   pending.current=true;setBusy(true);setError('');setMessage('');const id=++operation;notify?.show(id,'progress',progress);
   try{const result=await action();const text=typeof success==='function'?success(result):success;setMessage(text);if(text)notify?.show(id,'success',text);else notify?.dismiss(id);refresh?.();return result}
-  catch(e){const code=e instanceof ApiError?e.code:'request_failed';setError(code);notify?.show(id,'error',code);refresh?.();return undefined}
+  catch(e){
+   const code=e instanceof ApiError?e.code:'client_action_failed';
+   if(!(e instanceof ApiError))console.warn('SCRIPT action failed in the browser.');
+   setError(code);notify?.show(id,'error',code);refresh?.();return undefined;
+  }
   finally{pending.current=false;setBusy(false)}
  };return {busy,error,message,run}
 }

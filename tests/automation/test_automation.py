@@ -556,6 +556,48 @@ class AutomationTests(TestCase):
         with self.assertRaises(EngineError):
             self.admit(self.request('bad',kind='movie',items=['sonarr:item:10']))
 
+    def test_manual_season_remaining_with_completed_and_missing_episodes(self):
+        self.transport.episodes=[]
+        self.transport.files=[]
+        for number in range(1,14):
+            stem=f'Show.S02E{number:02d}'
+            file_id=100+number
+            self.transport.episodes.append({'id':number,'seriesId':1,'seasonNumber':2,'episodeNumber':number,'episodeFileId':file_id})
+            self.transport.files.append({'id':file_id,'path':f'/media/{stem}.mkv'})
+            (self.media/(stem+'.mkv')).touch()
+            self.add(stem,'ar')
+            if number!=6:
+                self.add(stem,'en')
+        self.price()
+        self.service.set_budget({'currency':'USD','job':None,'monthly':'2'})
+        self.sync()
+        for number in (1,2):
+            request=self.request(f'completed-{number}',items=[f'sonarr:item:{number}'])
+            job=self.admit(request)['accepted'][0]['job_id']
+            self.assertEqual(self.manager.claim(),job)
+            self.manager.run(job)
+            self.assertEqual(self.manager.get(job)['state'],'completed')
+            self.observe(f'sonarr:file:{100+number}')
+        self.assertEqual(self.state('sonarr:item:3'),'ready')
+        self.assertEqual(self.state('sonarr:item:6'),'english-missing')
+        season=self.request('reference-season',kind='season',works=['sonarr:1'],season=2)
+        preview=self.automation.preview(season)
+        self.assertEqual(preview['eligible_pairs'],10)
+        self.assertEqual(preview['counts'],{'ready':10,'already-enhanced':2,'english-missing':1})
+        episode=self.request('00000000-0000-4000-8000-000000000003',items=['sonarr:item:3'])
+        before=len(self.ai.requests)
+        single=self.admit(episode)
+        self.assertEqual(len(single['accepted']),1)
+        self.assertEqual(self.admit(episode),single)
+        result=self.admit(season)
+        self.assertEqual({i for row in result['accepted'] for i in row['item_ids']},{f'sonarr:item:{n}' for n in range(4,14) if n!=6})
+        self.assertEqual({i:row['code'] for row in result['skipped'] for i in row['item_ids']},{'sonarr:item:1':'already-enhanced','sonarr:item:2':'already-enhanced','sonarr:item:3':'duplicate'})
+        self.assertEqual(result['blocked'],[{'item_ids':['sonarr:item:6'],'code':'english-missing'}])
+        self.assertEqual(self.admit(season),result)
+        self.assertEqual(len(self.ai.requests),before)
+        self.assertEqual(self.service.settings()['budget']['monthly'],'2')
+        self.assertEqual(self.service.settings()['preferences']['mode'],'manual')
+
     def test_explicit_candidate_selection_persists_and_invalidates(self):
         ar,en=self.ready('Show')
         self.add('Show','ar','ara')

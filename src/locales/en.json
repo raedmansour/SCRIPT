@@ -602,6 +602,8 @@
   "secure_connection_required": "An HTTPS or trusted loopback connection is required.",
   "backend_unavailable": "The backend is unavailable.",
   "request_failed": "The request failed.",
+  "client_action_failed": "The browser could not complete the action. Reload the page and try again.",
+  "inference_disabled": "AI processing is disabled on the server.",
   "request_cancelled": "The request timed out or was cancelled.",
   "automatic_policy_changed": "Automatic policy changed; authorize it again.",
   "automatic_pricing_currency": "Automatic pricing currency must match the budget.",
