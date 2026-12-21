@@ -60,7 +60,7 @@ function JobRow({job,refresh,compact=false}:{job:Job;refresh?:()=>void;compact?:
   const [details,setDetails]=useState(false);
   const terminal=['completed','failed','cancelled'].includes(job.state);
   const canResume=['paused','interrupted','awaiting-authorization'].includes(job.state);
-  const canRetry=['failed','cancelled','blocked-budget','blocked-prerequisites'].includes(job.state);
+  const canRetry=job.error!=='source_superseded'&&['failed','cancelled','blocked-budget','blocked-prerequisites'].includes(job.state);
   const retired=job.error==='legacy_pipeline_retired';
   return <div className="job-entry">
     <div className="job-row">

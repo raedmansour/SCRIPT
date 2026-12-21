@@ -171,6 +171,7 @@ function OutputStatus({item}:{item:Item}){
   if(item.state==='already-enhanced')return <Status kind="completed"/>;
   const job=item.files.length===1?item.files[0].job_state:null;
   if(job==='failed')return <Status kind="failed"/>;
+  if(job==='blocked-prerequisites')return <Status kind="missing" label={item.files[0].job_error||'blocked-prerequisites'}/>;
   if(job==='queued'||job==='processing'||job==='preparing')return <Status kind={job==='queued'?'queued':'processing'}/>;
   if(item.state==='ready')return <Status kind="ready"/>;
   return <Status kind={item.state.includes('missing')?'missing':'neutral'} label={item.state}/>;

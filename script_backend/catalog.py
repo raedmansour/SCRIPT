@@ -555,8 +555,9 @@ class Catalog:
         bazarr=c.execute('SELECT metadata FROM bazarr_metadata WHERE id=?',(row['id'].replace(':item:',':'),)).fetchone()
         for file in files:
             if include_job and file['pair']:
-                job=c.execute('SELECT state FROM jobs WHERE pair_id=? ORDER BY created DESC,id DESC LIMIT 1',(file['pair']['id'],)).fetchone()
+                job=c.execute('SELECT state,error FROM jobs WHERE pair_id=? ORDER BY created DESC,id DESC LIMIT 1',(file['pair']['id'],)).fetchone()
                 file['job_state']=job['state'] if job else None
+                file['job_error']=job['error'] if job else None
                 file['requires_reprocess']=bool(c.execute("SELECT 1 FROM jobs WHERE state='completed' AND (pair_id=? OR json_extract(snapshot,'$.pair.catalog_file_id')=?) LIMIT 1",(file['pair']['id'],file['id'])).fetchone())
         return {'id':row['id'],'work_id':row['work_id'],'season':row['season'],'metadata':decode(row['metadata']),'state':state,'files':files,'bazarr':decode(bazarr[0]) if bazarr else None} | item_state(c,row['work_id'],row['season'],row['id'])
 

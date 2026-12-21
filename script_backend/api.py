@@ -153,7 +153,7 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
     async def engine_error(request,exc):
         code = str(exc.code)
         status = 401 if code in ('authentication_required','invalid_credentials') else 429 if code=='rate_limited' else 403 if code in ('unauthorized','csrf_rejected','setup_unavailable','secure_connection_required','inference_disabled') else 404 if code=='not_found' else 409 if code in (
-            'duplicate','invalid_transition','uncertain_charge_authorization','cache_in_use','missing_prerequisites','source_changed','budget','provider_unavailable','publication_unverified','idempotency_conflict','retry_existing_job','mode_request_superseded') else 400
+            'duplicate','invalid_transition','uncertain_charge_authorization','cache_in_use','missing_prerequisites','source_changed','source_changed_requires_cancel','source_file_inaccessible','budget','provider_unavailable','publication_unverified','idempotency_conflict','retry_existing_job','mode_request_superseded') else 400
         return problem(code,status)
 
     @app.exception_handler(RequestValidationError)

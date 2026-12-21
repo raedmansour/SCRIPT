@@ -14,5 +14,6 @@ for(const language of ['en','ar']) {
   assert.notEqual(translate(language,'inference_disabled'),'inference_disabled');
   assert.notEqual(translate(language,'client_action_failed'),translate(language,'request_failed'));
   assert.notEqual(translate(language,'client_action_failed'),translate(language,'inference_disabled'));
+  for(const code of ['blocked-prerequisites','source_changed','source_changed_requires_cancel','source_superseded','source_file_inaccessible','incompatible_subtitles','selection-invalid'])assert.notEqual(translate(language,code),code);
 }
 console.log(`PASS ${Object.keys(en).length} matching locale keys, placeholder parity, interpolation, legacy messages and filename preservation`);

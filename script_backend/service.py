@@ -498,7 +498,19 @@ class Service:
                         fail('publication_unverified')
                 if os.path.lexists(base_output) and not reprocess:
                     fail(ErrorCode.DUPLICATE)
-                for previous in connection.execute("SELECT state,snapshot FROM jobs WHERE output_key=? AND identity<>? AND state NOT IN ('cancelled','failed')",(output_key,item['identity'])):
+                superseded=[]
+                if direct and not automatic and pair.get('catalog_file_id'):
+                    # A new explicit manual admission may replace a blocked, unused
+                    # authorization for an older subtitle selection. Never rewrite it.
+                    for previous in connection.execute("SELECT id,intent,receipt FROM jobs WHERE state='blocked-prerequisites' AND identity<>? AND json_extract(snapshot,'$.pair.catalog_file_id')=?",(item['identity'],pair['catalog_file_id'])):
+                        if previous['intent'] or previous['receipt']:
+                            fail('publication_unverified')
+                        if connection.execute('SELECT 1 FROM usage WHERE job_id=?',(previous['id'],)).fetchone():
+                            fail('source_changed_requires_cancel')
+                        superseded.append(previous['id'])
+                for previous in connection.execute("SELECT id,state,snapshot FROM jobs WHERE output_key=? AND identity<>? AND state NOT IN ('cancelled','failed')",(output_key,item['identity'])):
+                    if previous['id'] in superseded:
+                        continue
                     previous_pair=decode(previous['snapshot'])['pair']
                     same_media=pair.get('media_path') and pair.get('media_path')==previous_pair.get('media_path')
                     if not (reprocess and previous['state']=='completed' and (same_media or pair['arabic']==previous_pair['arabic'])):
@@ -527,6 +539,8 @@ class Service:
                                    (job_id,pair_id,item['identity'],'queued',encode(snapshot),encode(auth),stamp,stamp,output_key))
                 record_authorization(connection,job_id,auth,snapshot)
                 transition(connection,job_id,'queued')
+                for previous_id in superseded:
+                    transition(connection,previous_id,'cancelled','source_superseded')
                 result['accepted'].append({'pair_id':pair_id,'job_id':job_id})
             except EngineError as exc:
                 if not partial:

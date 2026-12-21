@@ -11,7 +11,7 @@ from script_engine import SubtitleEngine, ProviderRegistry, Selection, Cancellat
 from script_engine.contracts import Job, Scope, ScopeKind, Authorization, ProcessingMode, Trigger, EngineOptions, TimingStrategy
 from script_engine.alignment import PairEvidence
 from .db import decode, encode, now, setting
-from .files import verify_pair, JournaledOutput, recover_receipt, publication_unresolved
+from .files import verify_pair, JournaledOutput, recover_receipt, publication_unresolved, catalog_source_issue
 from .ledger import budget, pricing
 from .service import fail, provider_config, transition, record_authorization
 from .automation_policy import policy_valid
@@ -194,11 +194,10 @@ class JobManager:
         try:
             if not self.service.config.inference_enabled:
                 fail('missing_prerequisites')
-            a,e,out = verify_pair(self.service.config,snapshot['pair'])
             if snapshot['pair'].get('catalog_file_id'):
                 from .media_client import map_path
                 with self.db.transaction() as connection:
-                    catalog=connection.execute('SELECT f.path,f.pair,f.available,w.available AS work_available,i.enabled,i.status,i.mappings FROM media_files f JOIN media_works w ON w.id=f.work_id JOIN integrations i ON i.kind=w.service WHERE f.id=?',(snapshot['pair']['catalog_file_id'],)).fetchone()
+                    catalog=connection.execute('SELECT f.path,f.pair,f.state,f.available,w.available AS work_available,i.enabled,i.status,i.mappings FROM media_files f JOIN media_works w ON w.id=f.work_id JOIN integrations i ON i.kind=w.service WHERE f.id=?',(snapshot['pair']['catalog_file_id'],)).fetchone()
                 if auth['mode']=='automatic':
                     with self.db.transaction() as connection:
                         if not file_monitored(connection,snapshot['pair']['catalog_file_id']) or not policy_valid(connection,auth):
@@ -214,9 +213,10 @@ class JobManager:
                     state,_,_=inspection.inspect_local(snapshot['pair']['catalog_file_id'],media,list(media.parent.iterdir()),options)
                     if state!='ready':
                         fail('source_changed')
-                current=decode(catalog['pair'])
-                if not current or any(current[key]!=snapshot['pair'][key] for key in ('arabic_hash','english_hash')) or current['arabic']!=a.name or current['english']!=e.name:
-                    fail('source_changed')
+                issue=catalog_source_issue(catalog,snapshot['pair'])
+                if issue:
+                    fail(issue)
+            a,e,out = verify_pair(self.service.config,snapshot['pair'])
             provider = provider_config(snapshot['provider'])
             if provider.credential_ref and not self.service.vault.resolve(provider.credential_ref):
                 fail('missing_prerequisites')
@@ -278,7 +278,7 @@ class JobManager:
                         state='awaiting-authorization'
                     elif code in ('budget','request_limit'):
                         state='blocked-budget'
-                    elif code in ('configuration','missing_prerequisites','authentication','incompatible_subtitles','invalid_subtitle','source_discrepancy','source_changed','media_unavailable','unsafe_media_path','path_mapping_required'):
+                    elif code in ('configuration','missing_prerequisites','authentication','incompatible_subtitles','invalid_subtitle','source_discrepancy','source_changed','source_file_inaccessible','media_unavailable','unsafe_media_path','path_mapping_required','media-unavailable','path-mapping-required','trusted-library-root-required','unsafe-media-path','arabic-missing','english-missing','both-missing','ambiguous','selection-invalid','unsupported-format','incompatible','stabilizing'):
                         state='blocked-prerequisites'
                     else:
                         state='failed'
@@ -350,7 +350,14 @@ class JobManager:
                         codes.append(f"S{item['season']:02d}E{number:02d}")
                         if meta.get('title'):titles.append(meta['title'])
                 media.update(episode=' / '.join(codes) or None,episode_title=' / '.join(titles) or None)
-        return {k:row[k] for k in ('id','pair_id','state','error','created','updated','command','priority','retry_at','retry_count')} | {
+        error=row['error']
+        if connection is not None and media['file_id'] and row['state']=='blocked-prerequisites' and error in ('incompatible_subtitles','source_changed','source_file_inaccessible','missing_prerequisites'):
+            current=connection.execute('SELECT pair,state,available FROM media_files WHERE id=?',(media['file_id'],)).fetchone()
+            issue=catalog_source_issue(current,snap['pair'])
+            if issue=='source_changed' and connection.execute('SELECT 1 FROM usage WHERE job_id=?',(row['id'],)).fetchone():
+                issue='source_changed_requires_cancel'
+            error=issue or error
+        return {k:row[k] for k in ('id','pair_id','state','created','updated','command','priority','retry_at','retry_count')} | {'error':error,
             'provider_id':snap['provider']['id'],'provider_kind':snap['provider']['kind'],'model':snap['provider']['model'],'scope':snap['scope'],
             'media':media,
             'authorization':evidence,'budget':snap['budget'],'options':snap['options'],
@@ -385,6 +392,14 @@ class JobManager:
                     fail('legacy_pipeline_retired')
                 auth = decode(row['authorization'])
                 snap = decode(row['snapshot'])
+                if snap['pair'].get('catalog_file_id'):
+                    current=connection.execute('SELECT pair,state,available FROM media_files WHERE id=?',(snap['pair']['catalog_file_id'],)).fetchone()
+                    issue=catalog_source_issue(current,snap['pair'])
+                    if issue=='source_changed' and connection.execute('SELECT 1 FROM usage WHERE job_id=?',(id,)).fetchone():
+                        fail('source_changed_requires_cancel')
+                    if issue:
+                        fail(issue)
+                    verify_pair(self.service.config,snap['pair'])
                 from .ledger import require_billing_continuity
                 require_billing_continuity(connection,snap['provider']['metered'])
                 uncertain = connection.execute('SELECT 1 FROM usage WHERE job_id=? AND (uncertain=1 OR record IS NULL)',(id,)).fetchone()

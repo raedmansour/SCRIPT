@@ -42,17 +42,34 @@ def file_hash(path):
     return sha256(data).hexdigest()
 
 
+def catalog_source_issue(row, pair):
+    if not row or not row['available']:
+        return 'media-unavailable'
+    current = decode(row['pair']) if row['pair'] else None
+    if not current:
+        return row['state'] if row['state'] not in ('ready','already-enhanced','enhanced-stale','output-unverified') else 'missing_prerequisites'
+    if (any(current.get(key)!=pair.get(key) for key in ('arabic_hash','english_hash','media_signature'))
+            or current['arabic']!=Path(pair['arabic']).name or current['english']!=Path(pair['english']).name):
+        return 'source_changed'
+    return None
+
+
 def verify_pair(config, pair):
-    a = checked_path(pair['arabic'], config.input_roots)
-    e = checked_path(pair['english'], config.input_roots)
-    out = checked_path(pair['output'], config.output_roots, directory=True)
-    if a == e or file_hash(a) != pair['arabic_hash'] or file_hash(e) != pair['english_hash']:
-        raise EngineError(ErrorCode.INCOMPATIBLE, 'Authorized source fingerprints changed.')
+    try:
+        a = checked_path(pair['arabic'], config.input_roots)
+        e = checked_path(pair['english'], config.input_roots)
+        out = checked_path(pair['output'], config.output_roots, directory=True)
+    except EngineError as exc:
+        raise EngineError('source_file_inaccessible', 'A selected subtitle or output folder is inaccessible.') from exc
+    if a == e:
+        raise EngineError(ErrorCode.INCOMPATIBLE, 'Distinct subtitle files are required.')
+    if file_hash(a) != pair['arabic_hash'] or file_hash(e) != pair['english_hash']:
+        raise EngineError('source_changed', 'Authorized source fingerprints changed.')
     if pair.get('media_path'):
         from .media_client import safe_local
         media=safe_local(Path(pair['media_path']),config.input_roots)
         if media_signature(media)!=pair.get('media_signature') or a.parent!=media.parent or e.parent!=media.parent:
-            raise EngineError(ErrorCode.INCOMPATIBLE,'Authorized media association changed.')
+            raise EngineError('source_changed','Authorized media association changed.')
     return a, e, out
 
 

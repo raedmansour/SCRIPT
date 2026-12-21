@@ -16,9 +16,12 @@ WORK = "sonarr:85"
 def item(number):
     state = "already-enhanced" if number in (1, 2) else "english-missing" if number == 6 else "ready"
     subtitles = [{"language": "ar", "valid": True}, {"language": "en", "valid": number != 6}]
+    file = {"id": f"sonarr:file:{number}", "state": state, "pair": None, "subtitles": subtitles, "choices": {}}
+    if number == 4:
+        file.update(job_state="blocked-prerequisites", job_error="source_file_inaccessible")
     return {"id": f"sonarr:item:{number}", "work_id": WORK, "season": 2, "state": state,
             "metadata": {"episodeNumber": number}, "monitored": True, "effective_monitored": True,
-            "files": [{"id": f"sonarr:file:{number}", "state": state, "pair": None, "subtitles": subtitles, "choices": {}}]}
+            "files": [file]}
 
 
 def verify(browser, origin, language, secure):
@@ -71,6 +74,7 @@ def verify(browser, origin, language, secure):
     episode = page.get_by_role("row").filter(has_text="S02E03").get_by_role("button", name=labels["Process"], exact=True)
     season = page.get_by_role("button", name=labels["Process remaining"], exact=True).last
     expect(episode).to_be_enabled()
+    expect(page.get_by_role("row").filter(has_text="S02E04").get_by_text(labels["source_file_inaccessible"], exact=True)).to_be_visible()
     expect(page.get_by_role("row").filter(has_text="S02E06").get_by_role("button", name=labels["Process"], exact=True)).to_have_count(0)
     episode.click()
     expect(page.get_by_role("alert").filter(has_text=labels["inference_disabled"])).to_be_visible()

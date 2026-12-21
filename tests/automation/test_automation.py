@@ -598,6 +598,99 @@ class AutomationTests(TestCase):
         self.assertEqual(self.service.settings()['budget']['monthly'],'2')
         self.assertEqual(self.service.settings()['preferences']['mode'],'manual')
 
+    def assert_changed_source_recovery(self,kind):
+        self.add('Show','ar'); self.ready('Second'); self.sync(); self.price()
+        self.service.set_budget({'currency':'USD','job':None,'monthly':'2'})
+        missing=self.admit(self.request('missing'))
+        self.assertEqual(missing['blocked'],[{'item_ids':['sonarr:item:10'],'code':'english-missing'}])
+        self.assertEqual(self.state(),'english-missing')
+        english=self.add('Show','en'); self.sync()
+        self.assertEqual(self.state(),'ready')
+        other=self.admit(self.request('other',items=['sonarr:item:12']))['accepted'][0]['job_id']
+        self.assertEqual(self.manager.claim(),other); self.manager.run(other); self.observe('sonarr:file:21')
+        self.assertEqual(self.manager.get(other)['state'],'completed')
+        cache_before=self.service.ledger.cache_stats()
+        completed_before=len(self.ai.requests)
+        old=self.admit(self.request('old'))['accepted'][0]['job_id']
+        with self.service.db.transaction() as c:
+            old_snapshot=c.execute('SELECT snapshot FROM jobs WHERE id=?',(old,)).fetchone()[0]
+        english.write_bytes(english.read_bytes().replace(b'Synthetic source',b'Updated source'))
+        self.sync(); self.assertEqual(self.state(),'ready')
+        self.assertEqual(self.manager.claim(),old); self.manager.run(old)
+        self.assertEqual(self.manager.get(old)['state'],'blocked-prerequisites')
+        self.assertEqual(self.manager.get(old)['error'],'source_changed')
+        self.assertEqual(len(self.ai.requests),completed_before)
+        # A persisted v1.0.2 rejection must also display the precise cause.
+        with self.service.db.transaction(True) as c:
+            c.execute("UPDATE jobs SET error='incompatible_subtitles' WHERE id=?",(old,))
+        self.assertEqual(self.manager.get(old)['error'],'source_changed')
+        with self.assertRaises(EngineError) as exc:
+            self.manager.action(old,'retry',actor='owner',approved=True)
+        self.assertEqual(str(exc.exception.code),'source_changed')
+        request=self.request('recovery',kind=kind,works=['sonarr:1'] if kind=='season' else None,season=1 if kind=='season' else None)
+        self.service.set_budget({'currency':'USD','job':None,'monthly':'0'})
+        rejected=self.admit({**request,'request_id':'budget-rejected'})
+        self.assertEqual(rejected['blocked'][0]['code'],'budget')
+        self.assertEqual(self.manager.get(old)['state'],'blocked-prerequisites')
+        self.service.set_budget({'currency':'USD','job':None,'monthly':'2'})
+        admitted=self.admit(request)
+        self.assertEqual(len(admitted['accepted']),1,admitted)
+        new=admitted['accepted'][0]['job_id']
+        self.assertNotEqual(old,new)
+        self.assertEqual(self.admit(request),admitted)
+        self.assertEqual(self.manager.get(old)['state'],'cancelled')
+        self.assertEqual(self.manager.get(old)['error'],'source_superseded')
+        self.assertEqual(self.service.ledger.cache_stats(),cache_before)
+        self.assertEqual(self.manager.get(other)['state'],'completed')
+        with self.service.db.transaction() as c:
+            self.assertEqual(c.execute('SELECT snapshot FROM jobs WHERE id=?',(old,)).fetchone()[0],old_snapshot)
+            self.assertEqual(c.execute('SELECT count(*) FROM usage WHERE job_id=?',(old,)).fetchone()[0],0)
+            self.assertNotEqual(c.execute('SELECT snapshot FROM jobs WHERE id=?',(new,)).fetchone()[0],old_snapshot)
+        self.assertEqual(self.manager.claim(),new); self.manager.run(new)
+        self.assertEqual(self.manager.get(new)['state'],'completed')
+        self.observe('sonarr:file:20')
+        self.assertEqual(self.state(),'already-enhanced')
+        remaining=self.admit(self.request('remaining',kind='series',works=['sonarr:1']))
+        self.assertFalse(remaining['accepted'])
+        self.assertTrue(all(item['code']=='already-enhanced' for item in remaining['skipped']))
+
+    def test_individual_recovery_after_english_subtitle_replacement(self):
+        self.assert_changed_source_recovery('episode')
+
+    def test_season_recovery_after_english_subtitle_replacement(self):
+        self.assert_changed_source_recovery('season')
+
+    def test_changed_source_with_usage_requires_explicit_cancel(self):
+        from tests.engine.fixtures import chat_response
+        _,english=self.ready('Show'); self.sync(); self.price()
+        prefs=self.service.settings()['preferences']; prefs.pop('mode'); prefs['batch_size']=2; self.service.preferences(prefs)
+        old=self.admit(self.request('old-paid'))['accepted'][0]['job_id']
+        fixture=FixtureHandler()
+        def fail_after_first(request,cancel):
+            if len(self.ai.requests)==1:
+                return fixture(request,cancel)
+            return chat_response('{"cues": []}')
+        self.ai.handler=fail_after_first
+        self.assertEqual(self.manager.claim(),old); self.manager.run(old)
+        self.assertEqual(self.manager.get(old)['state'],'failed')
+        self.assertGreater(len(self.service.ledger.records(old)),0)
+        cache=self.service.ledger.cache_stats()
+        self.assertGreater(cache['entries'],0)
+        self.manager.action(old,'retry',actor='owner',approved=True)
+        english.write_bytes(english.read_bytes().replace(b'Synthetic source',b'Revised source'))
+        self.sync()
+        self.assertEqual(self.manager.claim(),old); self.manager.run(old)
+        self.assertEqual(self.manager.get(old)['state'],'blocked-prerequisites')
+        self.assertEqual(self.manager.get(old)['error'],'source_changed_requires_cancel')
+        new=self.admit(self.request('new-with-old-paid'))
+        self.assertEqual(new['blocked'][0]['code'],'source_changed_requires_cancel')
+        self.assertEqual(self.manager.get(old)['state'],'blocked-prerequisites')
+        self.assertEqual(self.service.ledger.cache_stats(),cache)
+        self.manager.action(old,'cancel',actor='owner')
+        new=self.admit(self.request('new-after-explicit-cancel'))
+        self.assertEqual(len(new['accepted']),1)
+        self.assertEqual(self.service.ledger.cache_stats(),cache)
+
     def test_explicit_candidate_selection_persists_and_invalidates(self):
         ar,en=self.ready('Show')
         self.add('Show','ar','ara')
