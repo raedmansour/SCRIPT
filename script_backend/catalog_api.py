@@ -126,8 +126,8 @@ def attach(router,catalog,automation=None):
         return catalog.items(id,season,offset,limit)
 
     @router.get('/library/items/{id}')
-    def detail(id:str):
-        return catalog.detail(id)
+    def detail(id:str,embedded:bool=False):
+        return catalog.detail(id,embedded=embedded)
 
     @router.post('/library/scope-preview')
     def preview(body:Preview):

@@ -38,6 +38,7 @@ function jobStatus(state:string):StatusKind{
 const providerNames:Record<string,string>={deepseek:'DeepSeek',openai:'OpenAI',anthropic:'Anthropic',gemini:'Google',google:'Google',openrouter:'OpenRouter',ollama:'Ollama','openai-compatible':'OpenAI-compatible'};
 const providerName=(job:Job)=>providerNames[job.provider_id]||providerNames[job.provider_kind||'']||job.provider_id;
 const mediaTitle=(job:Job)=>job.media?.title||job.media?.filename.replace(/\.[^.]+$/,'')||job.scope.kind;
+const jobErrorLabel=(code:string)=>code==='unavailable'?'provider_unavailable':code;
 const progressValue=(job:Job)=>job.state==='completed'?100:job.progress?.total?Math.min(100,100*job.progress.completed/job.progress.total):0;
 function HistorySummary({job,expandable=false}:{job:Job;expandable?:boolean}){
  const {t,date}=useI18n();const Icon=job.state==='completed'?CheckCircle2:AlertCircle;
@@ -49,7 +50,7 @@ function TechnicalDetails({job}:{job:Job}){
  <small><bdi>{job.id} · {job.media?.filename}</bdi></small>
  {job.progress&&<p>{t(job.progress.stage)} · {job.progress.completed}/{job.progress.total} · {t('Cached batches')}: {job.progress.cached_batches}</p>}
  <p>{t('Request retries')}: {job.progress?.request_retries??0} · {t('Job retries')}: {job.retry_count} {job.retry_at&&<bdi>· {date(job.retry_at)}</bdi>}</p>
- {job.error&&<Notice error={job.error}/>}
+ {job.error&&<Notice error={jobErrorLabel(job.error)}/>}
  {job.receipt&&<p><bdi>{job.receipt.path}</bdi> · {t('Cues')}: {job.receipt.cue_count} · {t(job.receipt.quality_verified?'Validation verified':'Validation unverified')}</p>}
  <UsagePanel job={job.id}/></div>
 }
@@ -67,7 +68,7 @@ function JobRow({job,refresh,compact=false}:{job:Job;refresh?:()=>void;compact?:
       {job.media?.poster_id?<Poster media={{id:job.media.poster_id,title:mediaTitle(job),kind:job.media.kind==='movie'?'movie':'series',year:0,studio:'',poster:'api/v1/library/works/'+encodeURIComponent(job.media.poster_id)+'/poster',seasons:[],completed:[],monitored:true}} className="mini-poster"/>:<div className="event-icon"><Clapperboard size={19}/></div>}
       <div className="grow job-main"><h3><bdi>{mediaTitle(job)}</bdi></h3><p>{job.media?.episode&&<><bdi>{job.media.episode}</bdi> · </>}{!compact&&job.media?.episode_title&&<><bdi>{job.media.episode_title}</bdi> · </>}{t('Arabic + English')} · <bdi>{providerName(job)}</bdi></p>
       <div className="job-progress"><Progress value={progressValue(job)}/><span>{Math.round(progressValue(job))}%</span></div>
-      {job.error&&!compact&&<small className="muted">{t(job.error)}</small>}</div>
+      {job.error&&!compact&&<small className="muted">{t(jobErrorLabel(job.error))}</small>}</div>
       <Status kind={jobStatus(job.state)} label={job.retry_at&&job.state==='queued'?'retry-wait':job.state}/>
       {!compact&&<div className="queue-controls">
         {refresh&&<>

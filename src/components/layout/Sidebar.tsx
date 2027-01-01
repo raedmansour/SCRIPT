@@ -1,4 +1,4 @@
-import { LayoutDashboard, Tv, Clapperboard, ListOrdered, History, Plug, Sparkles, Settings, ScrollText, Subtitles, PanelLeftClose, PanelLeftOpen, Languages } from 'lucide-react';
+import { LayoutDashboard, Tv, Clapperboard, ListOrdered, History, Plug, Sparkles, Settings, ScrollText, PanelLeftClose, PanelLeftOpen, Languages } from 'lucide-react';
 import { NavLink } from 'react-router-dom';
 import { useWorkspace } from '../../hooks/useWorkspace';
 import { useI18n } from '../../i18n';
@@ -12,7 +12,7 @@ export function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle:
   const { t, language, setLanguage } = useI18n();
   return <aside className="sidebar">
     <NavLink to="/" className="brand" aria-label={t('Dashboard')}>
-      <div className="brand-icon"><Subtitles size={23} strokeWidth={1.8} aria-hidden="true"/></div>
+      <img className="brand-icon" src="/script-icon-192.png" alt=""/>
       <div className="brand-copy"><strong dir="ltr">Script<span>.</span></strong><small>{t('SUBTITLE MANAGER')}</small></div>
     </NavLink>
     <nav className="sidebar-nav" aria-label={t('Main navigation')}>

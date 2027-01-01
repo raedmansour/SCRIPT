@@ -8,7 +8,7 @@ import stat
 from script_engine.errors import EngineError
 from script_engine.storage import fingerprint
 from .db import decode,encode,setting,now
-from .files import media_signature
+from .files import media_signature,file_hash
 from .media_client import map_path,mapped_candidate
 from .media_subtitles import FORMATS,associated_sidecars
 from .automation_policy import policy_valid
@@ -122,7 +122,7 @@ class Discovery:
                 # Reconnection, mapping, source selection and output-policy changes
                 # start a fresh observation context rather than authorizing backlog.
                 context=fingerprint({'media':media_key,'url':row['url'],'mappings':decode(row['mappings']),
-                    'catalog_verified':row['integration_status']=='synchronized','choices':choices.get(id,{}),'suffix':suffix,'known_suffixes':suffixes,'adoptions':adoptions.get(id,[]),'recovery_version':2})
+                    'catalog_verified':row['integration_status']=='synchronized','choices':choices.get(id,{}),'suffix':suffix,'known_suffixes':suffixes,'adoptions':adoptions.get(id,[]),'recovery_version':3})
                 if media.parent not in dirs:
                     dirs[media.parent]=directory_entries(media.parent)
                 entries=dirs[media.parent]
@@ -167,14 +167,22 @@ class Discovery:
             if same and previous['pending_signature'] and not old_enough:
                 self.defer(id,signature,stamp,effective_origin,effective_epoch,effective_evidence)
                 continue
-            state,pair,subtitles=self.catalog.inspect_local(id,media,entries,options)
+            created=set()
+            state,pair,subtitles=self.catalog.inspect_local(id,media,entries,options,created=created)
             self.metrics['parsed']+=1
             # A complete parse alone is insufficient if the file changed during it.
             try:
                 after_entries=directory_entries(media.parent)
                 after=sidecar_signature(media,after_entries)
-                changed=after!=markers or associated_sidecars(media,after_entries)[1]!=shared_stem or media_signature(media)!=media_stat
-            except OSError:
+                changed={n:v for n,v in after.items() if n not in created}!=markers or associated_sidecars(media,after_entries)[1]!=shared_stem or media_signature(media)!=media_stat
+                if created and not changed:
+                    expected={r['name']:r['digest'] for r in subtitles if r.get('valid') and r['name'] in created}
+                    changed=any(name not in after or expected.get(name)!=file_hash(media.parent/name) for name in created)
+                if created and not changed:
+                    markers=after
+                    dirs[media.parent]=after_entries
+                    signature=fingerprint({'files':markers,'receipts':relevant_receipts,'shared_stem':shared_stem})
+            except (OSError,EngineError):
                 changed=True
             if changed:
                 self.defer(id,signature,stamp,effective_origin,effective_epoch,effective_evidence)
@@ -195,8 +203,8 @@ class Discovery:
                 for category in choices.get(id,{}):
                     manual=next((r for r in subtitles if r.get('manual_selected') and ('enhanced' if r['enhanced'] else r['language'])==category),None)
                     if manual:
-                        c.execute('UPDATE subtitle_choices SET name=? WHERE file_id=? AND language=?',(manual['name'],id,category))
-                    else:
+                        c.execute('UPDATE subtitle_choices SET name=?,digest=? WHERE file_id=? AND language=?',(manual['name'],manual['digest'],id,category))
+                    elif category=='enhanced':
                         c.execute('DELETE FROM subtitle_choices WHERE file_id=? AND language=?',(id,category))
                 if state=='already-enhanced' or state in READY_STATES and pair:
                     c.execute('INSERT OR IGNORE INTO discovery_seen VALUES (?,?,?)',(id,media_key,stamp))
@@ -214,7 +222,7 @@ class Discovery:
                 allowed_origin=effective_origin in ('event','fallback','periodic','webhook','webhook-new','filesystem-new')
                 allowed_origin=allowed_origin and (current_settings['periodic_enabled'] if effective_origin=='periodic' else current_settings['live_discovery'])
                 if (state=='ready' and pair and not seen and current_epoch and effective_epoch==current_epoch
-                        and allowed_origin and observed_after and (prior_missing or new_import) and policy_valid(c)):
+                        and not created and allowed_origin and observed_after and (prior_missing or new_import) and policy_valid(c)):
                     outcome=self.admission.automatic(c,id,current_epoch)
                     if outcome:
                         self.metrics['automatic_admissions']+=len(outcome['accepted'])

@@ -63,7 +63,7 @@ class Service:
         self.db = Database(config.directory)
         self.vault = Vault(self.db, config.encryption_key)
         self.sessions = Sessions(self.db, config.owner_token)
-        self.ledger = DurableLedger(self.db, self.vault.cipher)
+        self.ledger = DurableLedger(self.db, self.vault.cipher, self.config)
         self.verification_key=secrets.token_bytes(32)
         self.model_drafts=OrderedDict()
         self.model_drafts_lock=Lock()
@@ -484,8 +484,22 @@ class Service:
                 verify_pair(self.config,pair)
                 if automatic and (not pair['newly_eligible'] or item['eligible_at']<=auto['enabled_at']):
                     fail(ErrorCode.UNAUTHORIZED)
+                superseded=[]
+                if direct and not automatic and pair.get('catalog_file_id'):
+                    for previous in connection.execute("SELECT * FROM jobs WHERE state='blocked-prerequisites' AND json_extract(snapshot,'$.pair.catalog_file_id')=?",(pair['catalog_file_id'],)):
+                        old_pair=decode(previous['snapshot'])['pair']
+                        changed=any(old_pair.get(k)!=pair.get(k) for k in ('arabic','english','arabic_hash','english_hash','media_signature'))
+                        if not changed and previous['error'] not in ('source_changed','missing_prerequisites','source_file_inaccessible','incompatible_subtitles','source_discrepancy','selection-invalid','stabilizing','ambiguous','incompatible','unsupported-format','embedded-selection-required','legacy_pipeline_retired'):
+                            continue
+                        if previous['intent'] or previous['receipt']:
+                            fail('publication_unverified')
+                        if connection.execute('SELECT 1 FROM usage WHERE job_id=?',(previous['id'],)).fetchone():
+                            if changed:
+                                fail('source_changed_requires_cancel')
+                            continue
+                        superseded.append(previous['id'])
                 existing = connection.execute("SELECT state,id FROM jobs WHERE identity=? AND state<>'cancelled'",(item['identity'],)).fetchall()
-                if any(r['state']!='completed' or not reprocess for r in existing):
+                if any(r['id'] not in superseded and (r['state']!='completed' or not reprocess) for r in existing):
                     fail(ErrorCode.DUPLICATE)
                 if connection.execute("SELECT 1 FROM jobs JOIN usage ON usage.job_id=jobs.id WHERE jobs.identity=? AND jobs.state='cancelled'",(item['identity'],)).fetchone():
                     fail('retry_existing_job')
@@ -493,26 +507,17 @@ class Service:
                     fail('uncertain_charge_authorization')
                 base_output = Path(pair['output']) / output_name(Path(pair['arabic']),prefs['suffix'])
                 output_key = fingerprint(os.path.normcase(str(base_output)))
-                for previous in connection.execute('SELECT intent FROM jobs WHERE (identity=? OR output_key=?) AND receipt IS NULL AND intent IS NOT NULL',(item['identity'],output_key)):
+                catalog_id=pair.get('catalog_file_id')
+                for previous in connection.execute("SELECT intent FROM jobs WHERE (identity=? OR output_key=? OR json_extract(snapshot,'$.pair.catalog_file_id')=?) AND receipt IS NULL AND intent IS NOT NULL",(item['identity'],output_key,catalog_id)):
                     if publication_unresolved(decode(previous['intent'])):
                         fail('publication_unverified')
                 if os.path.lexists(base_output) and not reprocess:
                     fail(ErrorCode.DUPLICATE)
-                superseded=[]
-                if direct and not automatic and pair.get('catalog_file_id'):
-                    # A new explicit manual admission may replace a blocked, unused
-                    # authorization for an older subtitle selection. Never rewrite it.
-                    for previous in connection.execute("SELECT id,intent,receipt FROM jobs WHERE state='blocked-prerequisites' AND identity<>? AND json_extract(snapshot,'$.pair.catalog_file_id')=?",(item['identity'],pair['catalog_file_id'])):
-                        if previous['intent'] or previous['receipt']:
-                            fail('publication_unverified')
-                        if connection.execute('SELECT 1 FROM usage WHERE job_id=?',(previous['id'],)).fetchone():
-                            fail('source_changed_requires_cancel')
-                        superseded.append(previous['id'])
-                for previous in connection.execute("SELECT id,state,snapshot FROM jobs WHERE output_key=? AND identity<>? AND state NOT IN ('cancelled','failed')",(output_key,item['identity'])):
+                for previous in connection.execute("SELECT id,state,snapshot FROM jobs WHERE (output_key=? OR json_extract(snapshot,'$.pair.catalog_file_id')=?) AND identity<>? AND state NOT IN ('cancelled','failed')",(output_key,catalog_id,item['identity'])):
                     if previous['id'] in superseded:
                         continue
                     previous_pair=decode(previous['snapshot'])['pair']
-                    same_media=pair.get('media_path') and pair.get('media_path')==previous_pair.get('media_path')
+                    same_media=(catalog_id and catalog_id==previous_pair.get('catalog_file_id')) or (pair.get('media_path') and pair['media_path']==previous_pair.get('media_path'))
                     if not (reprocess and previous['state']=='completed' and (same_media or pair['arabic']==previous_pair['arabic'])):
                         fail(ErrorCode.DUPLICATE)
                 job_id = uuid4().hex

@@ -267,35 +267,141 @@ class BackendTests(TestCase):
             self.manager.action(job,'retry',actor='owner',approved=True)
         self.assertEqual(len(self.transport.requests),0)
 
+    def recovery_project(self,count):
+        starts=[10000+i*6000+(i*i%11)*100 for i in range(count)]
+        self.project.ar_rows=[(i+1,t,t+3000,f'عبارة عربية تجريبية {i+1}') for i,t in enumerate(starts)]
+        self.project.en_rows=[(i+1,t,t+3000,f'Synthetic English source {i+1}') for i,t in enumerate(starts)]
+        self.project.write()
+        prefs=self.service.settings()['preferences'];prefs.pop('mode');prefs.update(batch_size=8,review=False,timing='arabic-authoritative')
+        self.service.preferences(prefs)
+        self.pair()
+
     def test_deepseek_translation_structural_retry_and_cache_recovery(self):
+        from script_engine.subtitles import read_srt
         self.service.put_provider('deepseek',{'kind':'deepseek','model':'deepseek-flash','enabled':True})
         self.service.credential('deepseek',self.secret)
         self.service.select('deepseek','deepseek-flash')
-        self.pair()
-        prefs=self.service.settings()['preferences'];prefs.pop('mode');prefs.update(batch_size=2)
-        self.service.preferences(prefs)
+        self.recovery_project(24)
         job=self.service.admit('scope',actor='owner',approved=True,allow_paid=True)[0]
-        fixture=FixtureHandler()
-        def invalid(request,cancel):
+        fixture=FixtureHandler();calls=[];payloads=[]
+        def incorrect_count(request,cancel):
             body=json.loads(request.body)
             self.assertEqual(body['model'],'deepseek-flash')
             self.assertEqual(body['thinking'],{'type':'disabled'})
             payload=json.loads(body['messages'][1]['content'])
             self.assertNotIn('review_candidate',payload['target_cues'][0])
-            if payload['target_cues'][0]['id']=='1':return fixture(request,cancel)
-            return chat_response(json.dumps({'cues':[{'id':'unexpected','decision':'keep','text':''}]}),model='deepseek-flash')
-        self.transport.handler=invalid
+            ids=[int(t['id']) for t in payload['target_cues']]
+            calls.append(ids);payloads.append(payload)
+            if ids==list(range(9,17)):
+                return chat_response('{"cues":[]}',model='deepseek-flash')
+            return fixture(request,cancel)
+        self.transport.handler=incorrect_count
+        originals=(self.project.a.read_bytes(),self.project.e.read_bytes())
         result=self.process(job)
-        self.assertEqual(result['state'],'failed')
-        self.assertEqual(result['progress']['request_retries'],1)
-        self.assertEqual(self.service.ledger.cache_stats()['entries'],1)
-        self.assertTrue(all(r.phase=='translation' for r in self.service.ledger.records(job)))
+        self.assertEqual(result['state'],'completed',result)
+        self.assertEqual(calls,[list(range(1,9)),list(range(9,17)),list(range(9,17)),list(range(9,13)),list(range(13,17)),list(range(17,25))])
+        self.assertTrue(all('bilingual_context_only' in payload for payload in payloads))
+        for payload,expected in ((payloads[3],'13'),(payloads[4],'12')):
+            self.assertIn(expected,{c['id'] for c in payload['bilingual_context_only']['arabic']})
+        records=self.service.ledger.records(job)
+        self.assertEqual(len(records),6)
+        self.assertEqual(sum(r.error==ErrorCode.TARGET_CUE_COUNT for r in records),2)
+        self.assertTrue(all(r.phase=='translation' for r in records))
+        self.assertEqual(result['progress']['completed'],result['progress']['total'])
+        final=read_srt(self.project.out/result['receipt']['path'])
+        self.assertEqual([(c.id,c.timestamp) for c in final.cues],[(c.id,c.timestamp) for c in read_srt(self.project.a).cues])
+        self.assertEqual(originals,(self.project.a.read_bytes(),self.project.e.read_bytes()))
+        with self.assertRaises(EngineError):
+            self.manager.action(job,'retry',actor='owner',approved=True)
+        self.assertEqual(len(self.transport.requests),6)
+
+    def test_stage1202_interrupted_recovery_resumes_durable_parent_and_child(self):
+        self.provider();self.recovery_project(24)
+        job=self.service.admit('scope',actor='owner',approved=True,allow_paid=True)[0]
+        fixture=FixtureHandler();calls=[]
+        def interrupted(request,cancel):
+            ids=[int(t['id']) for t in json.loads(json.loads(request.body)['messages'][1]['content'])['target_cues']]
+            calls.append(ids)
+            if ids==list(range(9,17)):
+                return chat_response('{"cues":[]}')
+            if ids==list(range(13,17)):
+                raise EngineError(ErrorCode.QUOTA,'Synthetic interruption.')
+            return fixture(request,cancel)
+        self.transport.handler=interrupted
+        failed=self.process(job)
+        self.assertEqual(failed['state'],'failed',failed)
+        self.assertEqual(failed['error'],'quota')
+        self.assertEqual(calls,[list(range(1,9)),list(range(9,17)),list(range(9,17)),list(range(9,13)),list(range(13,17))])
+        self.assertEqual(failed['progress']['completed'],1)
+        self.assertFalse(list(self.project.out.glob('*.srt')))
+        self.assertGreaterEqual(self.service.ledger.cache_stats()['entries'],3)
+        # Reload the service and encrypted cache, rather than keeping a
+        # reference to the original application's in-memory state.
+        self.service=Service(self.config,transport_factory=lambda _:self.transport)
         self.restart()
-        self.transport.handler=fixture
+        resumed=[]
+        def success(request,cancel):
+            resumed.append([int(t['id']) for t in json.loads(json.loads(request.body)['messages'][1]['content'])['target_cues']])
+            return fixture(request,cancel)
+        self.transport.handler=success
         self.manager.action(job,'retry',actor='owner',approved=True)
         result=self.process(job)
-        self.assertEqual(result['state'],'completed')
-        self.assertEqual(result['receipt']['cached_batches'],1)
+        self.assertEqual(result['state'],'completed',result)
+        self.assertEqual(resumed,[list(range(13,17)),list(range(17,25))])
+        self.assertEqual(result['receipt']['cached_batches'],2)
+        self.assertEqual(len(self.service.ledger.records(job)),7)
+
+    def test_stage1202_monthly_budget_stops_additional_recovery_requests(self):
+        from script_engine import EngineOptions,TimingStrategy,PairEvidence,analyze,read_srt
+        from script_engine.pipeline import prepare,batches,estimate_input,translation_dispatch_request
+        self.provider();self.recovery_project(8)
+        a,e=read_srt(self.project.a),read_srt(self.project.e)
+        opts=EngineOptions(timing=TimingStrategy.ARABIC,batch_size=8)
+        batch=batches(prepare(a,e,analyze(a,e,PairEvidence(True)),opts),opts)[0]
+        root_tokens=estimate_input(translation_dispatch_request(batch.request))+batch.request.max_output_tokens
+        rate=(Decimal('900000')/Decimal(root_tokens)).quantize(Decimal('.0001'))
+        price={'currency':'USD','source':'synthetic recovery test','effective_date':datetime.now(timezone.utc).date().isoformat(),
+               'input_per_million':str(rate),'output_per_million':str(rate),'cached_per_million':str(rate),'cache_write_per_million':str(rate)}
+        self.service.set_price('fixture','fixture-model',price)
+        self.service.set_budget({'currency':'USD','job':None,'monthly':'2'})
+        job=self.service.admit('scope',actor='owner',approved=True,allow_paid=True)[0]
+        actual_tokens=int(Decimal('850000')/rate)-1
+        def invalid(request,cancel):
+            self.assertEqual(len(json.loads(json.loads(request.body)['messages'][1]['content'])['target_cues']),8)
+            return chat_response('{"cues":[]}',usage={'prompt_tokens':actual_tokens,'completion_tokens':0,
+                         'prompt_tokens_details':{'cached_tokens':0,'cache_write_tokens':0},'completion_tokens_details':{'reasoning_tokens':0}})
+        self.transport.handler=invalid
+        result=self.process(job)
+        self.assertEqual(result['state'],'blocked-budget',result)
+        self.assertEqual(result['error'],'budget')
+        self.assertEqual(len(self.transport.requests),2)
+        records=self.service.ledger.records(job)
+        self.assertEqual(len(records),2)
+        self.assertTrue(all(r.error==ErrorCode.TARGET_CUE_COUNT for r in records))
+        self.assertLess(sum(r.guard_cost.amount for r in records),Decimal('2'))
+        self.assertFalse(list(self.project.out.glob('*.srt')))
+        self.assertEqual(self.service.settings()['budget']['monthly'],'2')
+
+    def test_stage1202_source_change_between_recovery_children_blocks_dispatch(self):
+        self.provider();self.recovery_project(8)
+        job=self.service.admit('scope',actor='owner',approved=True,allow_paid=True)[0]
+        fixture=FixtureHandler();sizes=[]
+        def changed(request,cancel):
+            targets=json.loads(json.loads(request.body)['messages'][1]['content'])['target_cues']
+            sizes.append(len(targets))
+            if len(targets)==8:
+                return chat_response('{"cues":[]}')
+            response=fixture(request,cancel)
+            self.project.e.write_bytes(self.project.e.read_bytes().replace(b'Synthetic English',b'Updated English'))
+            return response
+        self.transport.handler=changed
+        result=self.process(job)
+        self.assertEqual(result['state'],'blocked-prerequisites',result)
+        self.assertEqual(result['error'],'source_changed')
+        self.assertEqual(sizes,[8,8,4])
+        self.assertEqual(len(self.service.ledger.records(job)),3)
+        self.assertFalse(list(self.project.out.glob('*.srt')))
+        self.assertGreaterEqual(self.service.ledger.cache_stats()['entries'],2)
 
     def test_job_api_historical_and_failed_retry_metadata(self):
         self.provider(); self.pair()
@@ -313,7 +419,7 @@ class BackendTests(TestCase):
         def invalid_review(request,cancel):
             payload=json.loads(json.loads(request.body)['messages'][1]['content'])
             if payload['target_cues'][0]['id']=='1':return fixture(request,cancel)
-            return chat_response(json.dumps({'cues':[{'id':'unexpected','decision':'keep','text':''}]}))
+            return chat_response('{bad')
         self.transport.handler=invalid_review
         self.assertEqual(self.process(failed)['state'],'failed')
         self.manager.close()

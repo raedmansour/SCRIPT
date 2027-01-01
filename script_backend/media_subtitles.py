@@ -1,4 +1,4 @@
-"""External subtitle discovery. No media content is opened."""
+"""Validated subtitle sidecars and source selection."""
 from pathlib import Path
 import re
 from script_engine.subtitles import read_srt, validate_languages, validate_language
@@ -7,6 +7,7 @@ from script_engine.alignment import analyze, PairEvidence, same_playback_timing
 from script_engine.storage import fingerprint, output_name
 from .files import checked_path, file_hash
 from .media_client import safe_local
+from .embedded import ARTIFACT, media_tag
 
 LANG={'ar':'ar','ara':'ar','arabic':'ar','en':'en','eng':'en','english':'en'}
 FORMATS={'.srt','.ass','.ssa','.vtt','.sub','.sup','.idx'}
@@ -81,6 +82,7 @@ def discover(media, roots, suffix, receipts, entries=None, *, choices=None, know
     if entries is None:
         entries=list(media.parent.iterdir())
     entries,shared_stem=associated_sidecars(media,entries)
+    tag=None
     for path in sorted(entries,key=lambda p:p.name.casefold()):
         tokens=subtitle_tokens(media,path)
         tags=[part for token in tokens for part in re.split('[-_]',token)]
@@ -88,10 +90,18 @@ def discover(media, roots, suffix, receipts, entries=None, *, choices=None, know
         enhanced=language=='ar' and (any(s in tokens for s in {suffix.casefold(),'noir',*known_suffixes}) or str(path) in receipts)
         item={'name':path.name,'language':language,'format':path.suffix.lower()[1:],
               'forced':'forced' in tags,'sdh':any(t in tags for t in ('hi','sdh','cc')),
-              'enhanced':enhanced,'valid':False,'digest':None}
+              'enhanced':enhanced,'valid':False,'digest':None,
+              'source':'embedded' if ARTIFACT.search(path.name) else 'upload' if 'custom' in tokens else 'external',
+              'default':'default' in tokens}
         try:
             if shared_stem:
                 raise EngineError('incompatible','Ambiguous media association.')
+            artifact=ARTIFACT.search(path.name)
+            if artifact:
+                if tag is None:
+                    tag=media_tag(media)
+                if artifact.group(1)!=tag:
+                    raise EngineError('source_changed','embedded_media_changed')
             if path.suffix.lower()!='.srt':
                 raise EngineError('invalid_subtitle','Unsupported subtitle format.')
             checked_path(path,roots)
@@ -121,9 +131,13 @@ def discover(media, roots, suffix, receipts, entries=None, *, choices=None, know
                     row.update(enhanced=True,valid=False,reason='Ambiguous adopted subtitle identity.')
     selected={}
     ambiguous=False
+    invalid_choice=False
+    def rank(row):
+        embedded=row['source']=='embedded'
+        return (embedded,row['sdh'],embedded and not row['default'])
     for lang in ('ar','en'):
         rows=[r for r in candidates if r['language']==lang and r['valid'] and not r['forced'] and not r['enhanced']]
-        rows.sort(key=lambda r:(r['sdh'],r['name'].casefold()))
+        rows.sort(key=lambda r:(rank(r),r['name'].casefold()))
         choice=choices.get(lang)
         if choice:
             matches=[r for r in rows if r['name']==choice['name'] and r['digest']==choice['digest']]
@@ -134,8 +148,16 @@ def discover(media, roots, suffix, receipts, entries=None, *, choices=None, know
             if len(matches)==1:
                 selected[lang]=matches[0]
                 continue
+            # A valid replacement at the same explicit path is a new source
+            # observation. A removed/invalid selection requires owner action.
+            replacement=[r for r in rows if r['name']==choice['name']]
+            if len(replacement)==1:
+                selected[lang]=replacement[0]
+                continue
+            invalid_choice=True
+            continue
         if rows:
-            best=[r for r in rows if r['sdh']==rows[0]['sdh']]
+            best=[r for r in rows if rank(r)==rank(rows[0])]
             if len(best)==1:
                 selected[lang]=best[0]
             else:
@@ -144,6 +166,8 @@ def discover(media, roots, suffix, receipts, entries=None, *, choices=None, know
              'both-missing' if not selected else 'arabic-missing' if 'ar' not in selected else 'english-missing')
     if state!='ready' and not ambiguous and any(r['format']!='srt' for r in candidates if r['language']):
         state='unsupported-format'
+    if invalid_choice:
+        state='selection-invalid'
     if shared_stem:
         state='ambiguous'
     pair=None
@@ -155,11 +179,37 @@ def discover(media, roots, suffix, receipts, entries=None, *, choices=None, know
                 raise EngineError('source_changed','Subtitle changed while being read.')
             validate_languages(ar,en)
             analyze(ar,en,PairEvidence(True))
-            pair={'id':fingerprint({'media':str(media),'ar':ar.sha256,'en':en.sha256}),
+            pair={'id':fingerprint({'media':str(media),'ar':ar.sha256,'en':en.sha256,'arabic':selected['ar']['name'],'english':selected['en']['name']}),
                   'arabic':selected['ar']['name'],'english':selected['en']['name'],
                   'arabic_hash':ar.sha256,'english_hash':en.sha256}
         except (EngineError,OSError):
             state='incompatible'
+            # Keep Arabic authoritative whenever a unique compatible English
+            # embedded artifact can replace an unusable automatic sidecar.
+            for language in ('en','ar'):
+                if language in choices:
+                    continue
+                alternatives=[]
+                for row in candidates:
+                    if row['source']!='embedded' or row['language']!=language or not row['valid'] or row['forced'] or row['enhanced'] or row is selected[language]:
+                        continue
+                    ar=parsed_files[(row if language=='ar' else selected['ar'])['name']]
+                    en=parsed_files[(row if language=='en' else selected['en'])['name']]
+                    try:
+                        validate_languages(ar,en)
+                        analyze(ar,en,PairEvidence(True))
+                        alternatives.append(row)
+                    except EngineError:
+                        continue
+                if len(alternatives)==1:
+                    selected[language]=alternatives[0]
+                    ar=parsed_files[selected['ar']['name']]
+                    en=parsed_files[selected['en']['name']]
+                    pair={'id':fingerprint({'media':str(media),'ar':ar.sha256,'en':en.sha256,'arabic':selected['ar']['name'],'english':selected['en']['name']}),
+                          'arabic':selected['ar']['name'],'english':selected['en']['name'],
+                          'arabic_hash':ar.sha256,'english_hash':en.sha256}
+                    state='ready'
+                    break
     for item in selected.values():
         item['selected']=True
     outputs=[]
@@ -194,7 +244,10 @@ def discover(media, roots, suffix, receipts, entries=None, *, choices=None, know
             rows=[r for r in candidates if r['language']==category and r['valid'] and not r['enhanced'] and not r['forced']]
             automatic=selected.get(category)
         manual=None
-        if choice:
+        if choice and category!='enhanced' and category in selected:
+            manual=selected[category]
+            manual['manual_selected']=True
+        elif choice and category=='enhanced':
             matches=[r for r in rows if r['digest']==choice['digest'] and r['name']==choice['name']]
             if not matches:
                 matches=[r for r in rows if r['digest']==choice['digest']]

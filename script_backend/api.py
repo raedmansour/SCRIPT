@@ -21,6 +21,7 @@ from script_engine.errors import EngineError, Cancellation
 from script_engine.accounting import Money
 from .contracts import Login, Preferences, Mode, Budget, Provider, ProviderDraft, ProviderView, EngineSettings, Credential, Active, Price, BillingEvidence, Admission, Action, JobView, UsageView, ErrorEnvelope
 from . import __version__
+from .releases import ReleaseCheck
 from .db import encode, decode, now, setting
 from .security import Config
 from .service import Service, fail
@@ -218,6 +219,11 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
 
     public = APIRouter(prefix='/api/v1')
     protected = APIRouter(prefix='/api/v1',dependencies=[Depends(owner)])
+    releases = ReleaseCheck()
+
+    @protected.get('/version')
+    def version():
+        return releases.status()
 
     @public.get('/health')
     def health():

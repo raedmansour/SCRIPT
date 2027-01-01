@@ -53,9 +53,10 @@ def require_billing_continuity(connection,metered):
 
 
 class DurableLedger:
-    def __init__(self, database, cipher):
+    def __init__(self, database, cipher, config=None):
         self.db = database
         self.cipher = cipher
+        self.config = config
 
     @staticmethod
     def load(connection, clause='', args=()):
@@ -102,6 +103,13 @@ class DurableLedger:
             job=connection.execute('SELECT id,state,command,authorization,snapshot FROM jobs WHERE id=?',(reservation.job_id,)).fetchone()
             if not job or job['state']!='processing' or not is_dispatchable(connection,job):
                 raise EngineError(ErrorCode.CANCELLED,'Job is no longer dispatchable.')
+            pair=decode(job['snapshot'])['pair']
+            if self.config:
+                from .files import verify_pair, authorized_catalog_issue
+                verify_pair(self.config,pair)
+                issue=authorized_catalog_issue(connection,pair)
+                if issue:
+                    raise EngineError(issue,'Authorized subtitle selection changed.')
             require_billing_continuity(connection,reservation.metered)
             self.check_cooldown(connection,reservation.provider_id)
 

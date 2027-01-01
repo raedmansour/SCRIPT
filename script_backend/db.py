@@ -145,6 +145,9 @@ MIGRATIONS = (
     INSERT INTO settings VALUES ('restore_billing_hold','null');
     UPDATE settings SET value=json_set(value,'$.last_error',null,'$.retry_at',null) WHERE name='backup';
     """,
+    """
+    CREATE INDEX jobs_catalog_file ON jobs(json_extract(snapshot,'$.pair.catalog_file_id'),state);
+    """,
 )
 
 

@@ -322,3 +322,16 @@ The verified production installation keeps DeepSeek Flash, Manual processing, on
 For rollback to the accepted Stage 07.02 image, stop only SCRIPT, retain the existing volumes and use the verified prior image script:0.3.4 with the same environment and mounts. Both versions use schema 13; the v1.0.0 release makes no database schema change. Retain the separately verified pre-deployment archive. Restore a backup only if necessary, accounting for any later usage and preserving the current data before replacement. The original Windows installation is also available as documented in Stage 06.03.
 
 Stage 08 release verification uses local and mocked evidence only, with zero additional paid inference. Release is local; no Git push, external publishing or credential distribution is authorized.
+
+## SCRIPT v1.1.0
+
+- Subtitle Details now distinguishes external, uploaded and embedded subtitles. Choose an embedded text track for local SRT extraction or upload a missing sidecar. Manual selections persist across restarts.
+- Bilingual alignment handles timing drift and split or merged dialogue. Arabic-authoritative processing retains the original Arabic IDs and timestamps.
+- Failed structured responses can recover through bounded subdivision of the affected batch. Shared dialogue stays together, each response is validated, and requests count toward spending limits.
+- The cinematic Arabic policy uses neighboring dialogue to interpret idioms, humor and profanity. It favors keeping natural localization. Model errors remain possible, particularly with sarcasm and ambiguous dialogue.
+- The sidebar displays the installed version and a cached notification for newer stable releases. The official violet logo appears in the sidebar, login and browser icons.
+- The Docker build uses a purpose-built FFmpeg and FFprobe runtime for local subtitle extraction.
+
+The upgrade adds a SQLite index for catalog job lookups. Preserve the existing data and backup volumes and media mounts. Compatible cached results remain available under their original policy versions. Completed subtitles are not automatically reprocessed.
+
+See the [installation and update instructions](https://github.com/raedmansour/SCRIPT/blob/v1.1.0/README.md).

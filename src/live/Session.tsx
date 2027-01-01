@@ -4,7 +4,7 @@ import {useI18n} from '../i18n';
 import {Panel} from '../components/ui/Panel';
 import {Input} from '../components/ui/Input';
 import {Button} from '../components/ui/Button';
-import {Subtitles,LogIn} from 'lucide-react';
+import {LogIn} from 'lucide-react';
 
 const Session=createContext<{logout:()=>Promise<void>;signInAgain:()=>void}|null>(null);
 export const useSession=()=>useContext(Session)!;
@@ -78,7 +78,7 @@ export function SessionGate({children}:{children:ReactNode}){
   if(view==='signed')return <Session.Provider value={{logout,signInAgain}}>{children}</Session.Provider>;
   const setup=view==='setup';
   return <main className="auth-page">
-    <div className="brand"><div className="brand-icon"><Subtitles size={24}/></div><div className="brand-copy"><strong dir="ltr">Script<span>.</span></strong><small>{t('SUBTITLE MANAGER')}</small></div></div>
+    <div className="brand"><img className="brand-icon" src="/script-icon-192.png" alt=""/><div className="brand-copy"><strong dir="ltr">Script<span>.</span></strong><small>{t('SUBTITLE MANAGER')}</small></div></div>
     <Panel title={t(setup?'Create owner account':'Owner login')}>
       <div className="form-body">
         {error&&<p role="alert" className="warning-banner">{t(error)}</p>}

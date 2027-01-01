@@ -10,7 +10,7 @@ from script_engine.storage import fingerprint
 from .db import now,setting,save_setting,decode,encode
 from .service import fail
 from .catalog_admission import CatalogAdmission,scope_items
-from .discovery import Discovery,event_log,epoch_seconds,normalized,timestamp
+from .discovery import Discovery,event_log,epoch_seconds,normalized,timestamp,directory_entries
 from .watcher import ChangeBuffer,NativeWatcher
 from .media_client import mapped_candidate
 from .automation_policy import policy_valid
@@ -500,7 +500,21 @@ class Automation:
         with self.lock:
             media,options=self.selection_media(file_id)
             if name is not None:
-                _,_,candidates=self.catalog.inspect_local(file_id,media,list(media.parent.iterdir()),options)
+                _,_,candidates=self.catalog.inspect_local(file_id,media,directory_entries(media.parent),options,include_all_streams=name.startswith('embedded:'))
+                if language in ('ar','en'):
+                    embedded=next((r for r in candidates if r.get('extractable') and r['name']==name and r['digest']==digest and r['language']==language),None)
+                    if embedded:
+                        from .files import checked_path
+                        from script_engine.subtitles import read_srt
+                        from script_engine.alignment import analyze,PairEvidence
+                        reference=next((r for r in candidates if r.get('selected') and not r['enhanced'] and r['language']!=language),None)
+                        def compatible(parsed):
+                            if reference:
+                                other=read_srt(checked_path(media.parent/reference['name'],self.service.config.input_roots))
+                                analyze(parsed if language=='ar' else other,other if language=='ar' else parsed,PairEvidence(True))
+                        target,parsed,_=self.catalog.embedded.extract(media,embedded,accept=compatible)
+                        name,digest=target.name,parsed.sha256
+                        _,_,candidates=self.catalog.inspect_local(file_id,media,directory_entries(media.parent),options)
                 matches=[r for r in candidates if r['name']==name and r['digest']==digest and r['valid'] and not r['forced']
                          and (r['language']=='ar' if language=='enhanced' else not r['enhanced'] and r['language']==language)]
                 if len(matches)!=1:
@@ -537,7 +551,7 @@ class Automation:
         with self.lock:
             media,options=self.selection_media(file_id)
             directory=checked_path(media.parent,self.service.config.output_roots,directory=True)
-            entries=list(directory.iterdir())
+            entries=directory_entries(directory)
             if associated_sidecars(media,entries)[1]:
                 fail('invalid_subtitle_selection')
             _,_,candidates=self.catalog.inspect_local(file_id,media,entries,options)

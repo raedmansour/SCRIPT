@@ -1,3 +1,5 @@
+<img src="public/script-icon-192.png" width="72" alt="SCRIPT logo" />
+
 # SCRIPT — Arabic Subtitle Manager
 
 A self-hosted, AI-powered Arabic subtitle enhancement and management tool for Sonarr, Radarr, and Bazarr, with multi-provider support and spending controls.
@@ -7,13 +9,16 @@ SCRIPT enhances Arabic SRT subtitles against the corresponding English dialogue 
 ## Features
 
 - Discover movies, series, seasons and existing Arabic, English and enhanced subtitles.
-- Automatically select compatible subtitles, override selections or upload SRT files.
+- Select compatible sidecars automatically, override a selection or upload an SRT. Extract supported embedded text tracks on demand with FFmpeg and FFprobe.
+- Align dialogue across timing drift and different cue boundaries while preserving Arabic cue IDs and timestamps.
 - Enhance dialogue into natural cinematic Modern Standard Arabic, preserving accurate existing translations and the intent, emotional register and context of the original dialogue.
 - Publish a separate enhanced SRT with a configurable suffix (default: `NOIR`), preserving original sidecar files.
-- Recover valid existing enhanced subtitles, resume interrupted work and reuse compatible cached translations.
+- Recover existing enhanced subtitles and reuse compatible cached translations. If a structured response fails validation after retry, SCRIPT can split the failed batch at safe boundaries within the request and spending limits.
 - Process on demand or automatically for newly eligible monitored media.
 - Configure per-job and monthly spending limits, review usage and control paid inference.
 - Use authenticated English and Arabic (RTL) interfaces, encrypted provider credentials and scheduled encrypted application backups.
+
+The sidebar shows the installed version and checks GitHub for a newer stable release. Checks are cached and updates remain manual.
 
 ## How it works
 
@@ -53,7 +58,7 @@ Replace the example with the actual trusted endpoint and use it in Engine. For a
 - A readable and writable host media directory for media and SRT sidecars. An empty directory is sufficient for first-run setup.
 - Local persistent storage for the database, encrypted vault and backups.
 
-The public [container image](https://github.com/raedmansour/SCRIPT/pkgs/container/script) is available at `ghcr.io/raedmansour/script:latest` and `ghcr.io/raedmansour/script:1.0.3`. Both can be pulled anonymously. The registry and source-build installations have been verified on Docker Desktop for Windows using Linux x86-64 containers. Other Docker host environments and architectures have not been independently verified. Python and Node.js are included in the source Docker build stages; neither is required on the host.
+The public [container image](https://github.com/raedmansour/SCRIPT/pkgs/container/script) is available at `ghcr.io/raedmansour/script:latest` and `ghcr.io/raedmansour/script:1.1.0`. Both can be pulled anonymously. The registry and source-build installations have been verified on Docker Desktop for Windows using Linux x86-64 containers. Other Docker host environments and architectures have not been independently verified. Python and Node.js are included in the source Docker build stages; neither is required on the host.
 
 Clone the public repository:
 
@@ -122,11 +127,11 @@ docker compose -p script -f compose.yaml -f compose.registry.yaml up -d --no-bui
 docker compose -p script -f compose.yaml -f compose.registry.yaml ps
 ```
 
-The override uses `latest` by default. To remain on a specific release, change its image tag to `1.0.3`.
+The override uses `latest` by default. To remain on a specific release, change its image tag to `1.1.0`.
 
 ### Alternative: build from source
 
-To build the local `script:1.0.3` image instead, use the base Compose configuration:
+To build the local `script:1.1.0` image instead, use the base Compose configuration:
 
 ```sh
 docker compose -p script up -d --build --wait
@@ -161,7 +166,7 @@ The container runs as UID 1000. Provide appropriate permissions on the media and
 
 ## Subtitle management and processing
 
-Select a compatible subtitle automatically, manually choose a specific file or upload a valid SRT in the appropriate category. SCRIPT validates the subtitle against the media's available evidence and persists the selection. Compatible enhanced files can be discovered after a fresh installation without starting translation.
+In Subtitle Details, select a compatible file, upload an SRT or choose an extractable embedded text track. SCRIPT converts supported tracks such as SubRip, ASS and MOV text to a separate SRT. Compatible external sidecars take priority in automatic selection. SCRIPT validates the subtitle against the media's available evidence and persists the selection. Compatible enhanced files can be discovered after a fresh installation without starting translation.
 
 Manual mode queues processing when the owner requests it. Automatic mode can process newly eligible monitored media after explicit authorization, subject to configured budgets and provider availability. Existing backlog requires separate authorization. Monitoring can be configured at title, season and episode level. Discovery itself does not authorize processing.
 
@@ -201,7 +206,7 @@ For rollback, retain the previous image and check database schema compatibility 
 ## Known limitations
 
 - Translation quality depends on the configured model and surrounding subtitle evidence. Idioms, humor, profanity, sarcasm and register may occasionally require manual judgment.
-- SCRIPT works with SRT sidecar subtitles. Incompatible timing or incomplete source evidence can prevent enhancement or require manual selection.
+- SCRIPT publishes SRT sidecars. Embedded image subtitles require an external text source. Incompatible timing or incomplete evidence can require manual selection.
 - The deployment has a single local owner account. Remote access requires separate HTTPS configuration.
 - Actual provider invoices can differ from calculated usage. Provider access and model availability depend on the configured service.
 

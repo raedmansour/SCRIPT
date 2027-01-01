@@ -132,7 +132,8 @@ function Candidates({file,onDone,label}:{file:MediaFile;onDone:()=>void;label:st
   const {t}=useI18n();const action=useAction(onDone);
   if(inaccessible.includes(file.state))return <div className="form-body"><Notice error={file.state}/><bdi>{file.path}</bdi><Link to="/settings">{t('Media Folders')}</Link></div>;
   const stem=file.path?.split(/[\\/]/).pop()?.replace(/\.[^.]+$/,'');
-  return <div className="subtitle-groups">{(['enhanced','ar','en'] as const).map(category=>{
+  return <div className="subtitle-groups">{['selection-invalid','embedded-selection-required','unsupported-format','incompatible','ambiguous','stabilizing'].includes(file.state)&&<Notice error={file.state}/>}
+    {(['enhanced','ar','en'] as const).map(category=>{
     const rows=file.subtitles.filter(s=>category==='enhanced'?s.enhanced:!s.enhanced&&s.language===category);
     const manual=file.choices?.[category];
     return <section className="subtitle-group" key={category}>
@@ -142,9 +143,9 @@ function Candidates({file,onDone,label}:{file:MediaFile;onDone:()=>void;label:st
       <div role="group" aria-label={t(category==='enhanced'?'Enhanced Subtitles':category==='ar'?'Arabic Subtitles':'English Subtitles')}>
         <button className={'subtitle-choice'+(!manual?' selected':'')} aria-pressed={!manual} disabled={action.busy} onClick={()=>action.run(()=>backend.select(file.id,category,null,null))}><span>{t('Automatic')}</span>{!manual&&<CheckCircle2 size={17}/>}</button>
         {rows.map(s=>{
-          const name=stem&&s.name.toLowerCase().startsWith(stem.toLowerCase()+'.')?label+s.name.slice(stem.length):s.name;
+          const name=s.extractable||s.stream_index!==undefined? t('Embedded subtitle')+' '+s.stream_index+' · '+s.format+(s.title?' · '+s.title:''):stem&&s.name.toLowerCase().startsWith(stem.toLowerCase()+'.')?label+s.name.slice(stem.length):s.name;
           const chosen=s.manual_selected||manual?.name===s.name&&manual.digest===s.digest;
-          return <button key={s.name} title={s.name} className={'subtitle-choice'+(chosen?' selected':'')} aria-pressed={!!chosen} disabled={!s.valid||s.forced||action.busy} onClick={()=>action.run(()=>backend.select(file.id,category,s.name,s.digest))}><bdi className="subtitle-name">{name}</bdi><small>{!s.valid?t(s.reason||'Invalid'):s.forced?t('Forced'):s.timing_evidence==='structural-only'?t('Locally valid · timing unchecked'):s.selected?t('Selected'):s.sdh?'SDH':s.output_status?t(s.output_status):'SRT'}</small>{chosen&&<CheckCircle2 size={17}/>}</button>
+          return <button key={s.name} title={s.name} className={'subtitle-choice'+(chosen?' selected':'')} aria-pressed={!!chosen} disabled={(!s.valid&&!s.extractable)||s.forced||action.busy} onClick={()=>action.run(()=>backend.select(file.id,category,s.name,s.digest))}><bdi className="subtitle-name">{name}</bdi><small>{!s.valid?t(s.reason||'Invalid'):s.forced?t('Forced'):s.timing_evidence==='structural-only'?t('Locally valid · timing unchecked'):s.selected?t('Selected')+' · '+t(s.source==='embedded'?'Embedded subtitle':s.source==='upload'?'Manual upload':s.manual_selected?'Manual selection':'External subtitle'):s.sdh?'SDH':s.output_status?t(s.output_status):t(s.source==='embedded'?'Embedded subtitle':s.source==='upload'?'Manual upload':'External subtitle')}</small>{chosen&&<CheckCircle2 size={17}/>}</button>
         })}
       </div>
       {category==='enhanced'&&file.subtitles.some(s=>!s.enhanced&&s.valid&&s.language==='ar'&&!s.forced)&&<select className="subtitle-adopt" aria-label={t('Adopt existing enhanced subtitle')} value="" disabled={action.busy} onChange={e=>{const candidate=file.subtitles.find(s=>s.name===e.target.value);if(candidate)void action.run(()=>backend.select(file.id,'enhanced',candidate.name,candidate.digest))}}><option value="">{t('Adopt existing enhanced subtitle')}</option>{file.subtitles.filter(s=>!s.enhanced&&s.valid&&s.language==='ar'&&!s.forced).map(s=><option key={s.name} value={s.name}>{stem&&s.name.toLowerCase().startsWith(stem.toLowerCase()+'.')?label+s.name.slice(stem.length):s.name}</option>)}</select>}
@@ -162,8 +163,9 @@ function SourceStatus({item,lang}:{item:Item;lang:'ar'|'en'}){
   if(item.files.length>1)return <Status kind="neutral" label="ambiguous"/>;
   const file=item.files[0];
   if(inaccessible.includes(file.state))return <Status kind="missing" label={reported?'Bazarr reported · unverified':'Unavailable'}/>;
-  const source=file.subtitles.some(s=>s.language===lang&&s.valid&&!s.forced&&!s.enhanced);
-  return <Status kind={source?'completed':'missing'} label={source?'SRT':reported?'Bazarr reported · unverified':'Missing'}/>;
+  const source=file.subtitles.find(s=>s.language===lang&&s.valid&&!s.forced&&!s.enhanced&&s.selected);
+  const label=source?.source==='embedded'?'Embedded subtitle':source?.source==='upload'?'Manual upload':'SRT';
+  return <Status kind={source?'completed':'missing'} label={source?label:reported?'Bazarr reported · unverified':'Missing'}/>;
 }
 function OutputStatus({item}:{item:Item}){
   if(!item.files.length)return <Status kind="neutral" label="Unavailable"/>;
@@ -212,6 +214,8 @@ function TitleDetails({id,kind}:{id:string;kind:'series'|'movies'}){
   const w=work.data,summary=w?.summary,title=w?.metadata.title||id;
   const percent=summary?.total?Math.round(100*summary.enhanced/summary.total):0;
   const selected=detail?data.data?.find(i=>i.id===detail):undefined;
+  const detailSources=useRemote(()=>detail?backend.item(detail):Promise.resolve(undefined),detail||'');
+  const selectedFiles=detailSources.data&&detailSources.data.id===detail?detailSources.data.files:selected?.files;
   const seasonLabel=(n:number)=>n===0?t('Specials'):t('Season {number}',{number:n});
   return <>
     <Link className="back-link" to={'/'+kind}><ArrowLeft size={18}/>{t(kind==='series'?'TV Shows':'Movies')}</Link>
@@ -235,7 +239,7 @@ function TitleDetails({id,kind}:{id:string;kind:'series'|'movies'}){
       {(offset>0||(data.data?.length||0)>=50)&&<div className="heading-actions form-body"><Button disabled={!offset} onClick={()=>setOffset(x=>Math.max(0,x-50))}>{t('Previous')}</Button><Button disabled={(data.data?.length||0)<50} onClick={()=>setOffset(x=>x+50)}>{t('Next')}</Button></div>}
     </Panel>
     <Dialog open={!!selected} onChange={open=>!open&&setDetail(undefined)} title={t('Subtitle Details')} className="subtitle-dialog" description={selected?title+(kind==='series'?' · '+episodeCode(selected):''):''}>
-      <div className="subtitle-dialog-body">{selected?.files.map(file=><Candidates key={file.id} file={file} onDone={refresh} label={kind==='series'?episodeCode(selected):title}/>)}</div>
+      <div className="subtitle-dialog-body">{selected&&selectedFiles?.map(file=><Candidates key={file.id} file={file} onDone={()=>{refresh();detailSources.refresh()}} label={kind==='series'?episodeCode(selected):title}/>)}</div>
       <div className="dialog-actions"><Button onClick={()=>setDetail(undefined)}>{t('Close')}</Button></div>
     </Dialog>
   </>

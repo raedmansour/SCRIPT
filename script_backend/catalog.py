@@ -12,7 +12,10 @@ from .service import fail, transition
 from .monitoring import preference, save_preference, season_key, item_state, file_monitored
 from .media_client import Client, endpoint, integration_transport, remote_path, safe_local, map_path
 from .media_subtitles import discover
-from .files import media_signature
+from .embedded import EmbeddedSubtitles
+from .files import checked_path,media_signature
+from script_engine.subtitles import read_srt
+from script_engine.alignment import analyze, PairEvidence
 from script_engine.storage import fingerprint
 
 KINDS=('sonarr','radarr','bazarr')
@@ -46,6 +49,7 @@ class Catalog:
         self.verification_key=secrets.token_bytes(32)
         self.poster_lock=RLock()
         self.posters=OrderedDict()
+        self.embedded=EmbeddedSubtitles(self.config)
 
     def configuration(self):
         with self.db.transaction() as c:
@@ -281,12 +285,70 @@ class Catalog:
         finally:
             self.lock.release()
 
-    def inspect_local(self,file_id,local,entries,options):
+    def inspect_local(self,file_id,local,entries,options,*,created=None,offer_embedded=True,include_all_streams=False):
         suffix,receipts,choices,suffixes,adoptions=options
-        state,pair,subtitles=discover(local,self.config.input_roots,suffix,receipts,entries,choices=choices.get(file_id),known_suffixes=suffixes,adopted=adoptions.get(file_id,()))
+        manual=choices.get(file_id,{})
+        def inspect():
+            return discover(local,self.config.input_roots,suffix,receipts,entries,choices=manual,
+                            known_suffixes=suffixes,adopted=adoptions.get(file_id,()))
+        state,pair,subtitles=inspect()
+        streams=[]
+        if offer_embedded and (include_all_streams or state not in ('ready','already-enhanced','output-unverified')):
+            streams=self.embedded.streams(local)
+            if created is not None and state not in ('ambiguous','selection-invalid','already-enhanced'):
+                for language in ('en','ar') if state=='incompatible' else ('ar','en'):
+                    if state=='ready':
+                        break
+                    if language in manual or state!='incompatible' and any(r.get('selected') and r['language']==language and not r['enhanced'] for r in subtitles):
+                        continue
+                    existing={r['name'] for r in subtitles}
+                    candidates=[r for r in streams if r['language']==language and r['extractable'] and r['artifact'] not in existing]
+                    candidates.sort(key=lambda r:(r['sdh'],not r['default']))
+                    while candidates:
+                        candidate=candidates.pop(0)
+                        rank=(candidate['sdh'],candidate['default'])
+                        if candidates and (candidates[0]['sdh'],candidates[0]['default'])==rank:
+                            break  # Multiple equally preferred streams require selection.
+                        reference=next((r for r in subtitles if r.get('selected') and not r['enhanced'] and r['language']!=language),None)
+                        key=(candidate['digest'],reference['digest'] if reference else None)
+                        if self.embedded.failures.get(key,0)>time.monotonic():
+                            continue
+                        def compatible(parsed):
+                            if reference:
+                                other=read_srt(checked_path(local.parent/reference['name'],self.config.input_roots))
+                                analyze(parsed if language=='ar' else other,other if language=='ar' else parsed,PairEvidence(True))
+                        try:
+                            target,_,published=self.embedded.extract(local,candidate,accept=compatible)
+                        except EngineError:
+                            self.embedded.remember(self.embedded.failures,key,time.monotonic()+60)
+                            continue
+                        if published:
+                            created.add(target.name)
+                        entries=[*entries,target]
+                        state,pair,subtitles=inspect()
+                        break
+            names={r['name'] for r in subtitles}
+            remaining=[r for r in streams if r['artifact'] not in names]
+            subtitles.extend(remaining[:max(0,100-len(subtitles))])
+            if state in ('arabic-missing','english-missing','both-missing') and remaining and not pair:
+                missing={'ar','en'} if state=='both-missing' else {'ar' if state=='arabic-missing' else 'en'}
+                relevant=[r for r in remaining if r['language'] in missing and not r['forced']]
+                if relevant and all(not r['extractable'] for r in relevant):
+                    state='unsupported-format'
+                elif relevant and any(r['extractable'] for r in relevant):
+                    state='embedded-selection-required'
         if pair:
             pair['media_signature']=media_signature(local)
             pair['id']=fingerprint({'file_id':file_id,'pair':pair['id'],'media':pair['media_signature']})
+            # Old databases already have canonical path/hash identities. Reuse
+            # their IDs while distinguishing byte-identical files at new paths.
+            identity=fingerprint({'arabic':str(local.parent/pair['arabic']),
+                                  'english':str(local.parent/pair['english']),
+                                  'arabic_hash':pair['arabic_hash'],'english_hash':pair['english_hash']})
+            with self.db.transaction() as c:
+                registered=c.execute('SELECT id FROM pairs WHERE identity=?',(identity,)).fetchone()
+            if registered:
+                pair['id']=registered['id']
         return state,pair,subtitles
 
     def sync_library(self,kind,client,mappings,*,target=None,scan_subtitles=True):
@@ -565,11 +627,24 @@ class Catalog:
         with self.db.transaction() as c:
             return [self.item_view(c,r,include_job=True) for r in c.execute("SELECT i.* FROM media_items i WHERE i.work_id=? AND i.available=1 AND (? IS NULL OR i.season=?) AND EXISTS (SELECT 1 FROM media_links l JOIN media_files f ON f.id=l.file_id AND f.available=1 WHERE l.item_id=i.id AND f.state NOT IN ('media-unavailable','path-mapping-required','trusted-library-root-required','unsafe-media-path')) ORDER BY i.season=0,i.season,json_extract(i.metadata,'$.episodeNumber'),i.id LIMIT ? OFFSET ?",(work,season,season,limit,offset))]
 
-    def detail(self,id):
+    def detail(self,id,*,embedded=False):
         with self.db.transaction() as c:
             row=c.execute('SELECT * FROM media_items WHERE id=?',(id,)).fetchone()
             if not row: fail('not_found')
-            return self.item_view(c,row,include_job=True)
+            result=self.item_view(c,row,include_job=True)
+            if embedded:
+                options=self.discovery_options(c)
+                mappings=decode(c.execute('SELECT mappings FROM integrations WHERE kind=?',(row['work_id'].split(':')[0],)).fetchone()[0])
+        if embedded:
+            from .discovery import directory_entries
+            for file in result['files']:
+                try:
+                    media=map_path(file['path'],mappings,self.config.input_roots)
+                    _,_,subtitles=self.inspect_local(file['id'],media,directory_entries(media.parent),options,include_all_streams=True)
+                    file['subtitles']=subtitles
+                except (EngineError,OSError):
+                    continue
+        return result
 
     def preview(self,works,items,season,reprocess):
         with self.db.transaction() as c:

@@ -1,6 +1,7 @@
 import {api,get,segment,ApiError} from './api';
 import type { Work,Item,Scope,Preview,Admission,Job,Settings,Automation,Status,Provider,Integration,Usage,Price,Activity,Budget,Preferences,Monitoring } from '../types/backend';
 export const backend={
+ version:()=>get<{version:string;update_available:boolean}>('/version'),
  settings:()=>get<Settings>('/settings'),
  savePreferences:(p:Omit<Preferences,'mode'>)=>api('/settings','PUT',p),
  automation:()=>get<Status>('/automation/status'),
@@ -19,6 +20,7 @@ export const backend={
  monitorSeason:(id:string,season:number,monitored:boolean)=>api('/library/works/'+segment(id)+'/seasons/'+season+'/monitor','PUT',{monitored}),
  monitorItem:(id:string,monitored:boolean)=>api('/library/items/'+segment(id)+'/monitor','PUT',{monitored}),
  overview:()=>get<{series:number;movies:number;total:number;ready:number;remaining:number;enhanced:number;missing:number;unavailable:number;inaccessible:number}>('/library/overview'),
+ item:(id:string)=>get<Item>(`/library/items/${segment(id)}?embedded=true`),
  items:(work:string,offset=0,season?:number,signal?:AbortSignal)=>get<Item[]>(`/library/works/${segment(work)}/items?offset=${offset}&limit=50${season!==undefined?'&season='+season:''}`,signal),
  seasons:(work:string)=>get<({season:number;items:number;ready:number;monitored_incomplete:number}&Monitoring)[]>(`/library/works/${segment(work)}/seasons`),
  select:(id:string,language:string,name:string|null,digest:string|null)=>api(`/library/files/${segment(id)}/selection/${language}`,'PUT',{name,digest}),

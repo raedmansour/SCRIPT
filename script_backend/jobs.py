@@ -204,16 +204,18 @@ class JobManager:
                             fail('unmonitored')
                 if not catalog or not catalog['available'] or not catalog['work_available'] or not catalog['enabled'] or catalog['status'] not in ('synchronized','synchronizing') or str(map_path(catalog['path'],decode(catalog['mappings']),self.service.config.input_roots))!=snapshot['pair']['media_path']:
                     fail('missing_prerequisites')
-                if auth['mode']=='automatic':
-                    from .catalog import Catalog
-                    with self.db.transaction() as connection:
-                        inspection=Catalog(self.service)
-                        options=inspection.discovery_options(connection)
-                    media=Path(snapshot['pair']['media_path'])
-                    state,_,_=inspection.inspect_local(snapshot['pair']['catalog_file_id'],media,list(media.parent.iterdir()),options)
-                    if state!='ready':
-                        fail('source_changed')
-                issue=catalog_source_issue(catalog,snapshot['pair'])
+                from .catalog import Catalog
+                from .discovery import directory_entries
+                from .files import media_signature
+                inspection=Catalog(self.service)
+                media=Path(snapshot['pair']['media_path'])
+                signature=media_signature(media)
+                with self.db.transaction() as connection:
+                    options=inspection.discovery_options(connection)
+                state,current,_=inspection.inspect_local(snapshot['pair']['catalog_file_id'],media,directory_entries(media.parent),options,offer_embedded=False)
+                if media_signature(media)!=signature or auth['mode']=='automatic' and state!='ready':
+                    fail('source_changed')
+                issue=catalog_source_issue({'available':True,'pair':encode(current),'state':state},snapshot['pair'])
                 if issue:
                     fail(issue)
             a,e,out = verify_pair(self.service.config,snapshot['pair'])
@@ -278,7 +280,7 @@ class JobManager:
                         state='awaiting-authorization'
                     elif code in ('budget','request_limit'):
                         state='blocked-budget'
-                    elif code in ('configuration','missing_prerequisites','authentication','incompatible_subtitles','invalid_subtitle','source_discrepancy','source_changed','source_file_inaccessible','media_unavailable','unsafe_media_path','path_mapping_required','media-unavailable','path-mapping-required','trusted-library-root-required','unsafe-media-path','arabic-missing','english-missing','both-missing','ambiguous','selection-invalid','unsupported-format','incompatible','stabilizing'):
+                    elif code in ('configuration','missing_prerequisites','authentication','incompatible_subtitles','invalid_subtitle','source_discrepancy','source_changed','source_file_inaccessible','media_unavailable','unsafe_media_path','path_mapping_required','media-unavailable','path-mapping-required','trusted-library-root-required','unsafe-media-path','arabic-missing','english-missing','both-missing','ambiguous','selection-invalid','embedded-selection-required','unsupported-format','incompatible','stabilizing'):
                         state='blocked-prerequisites'
                     else:
                         state='failed'
@@ -393,6 +395,8 @@ class JobManager:
                 auth = decode(row['authorization'])
                 snap = decode(row['snapshot'])
                 if snap['pair'].get('catalog_file_id'):
+                    if connection.execute("SELECT 1 FROM jobs WHERE id<>? AND json_extract(snapshot,'$.pair.catalog_file_id')=? AND state NOT IN ('cancelled','failed','completed')",(id,snap['pair']['catalog_file_id'])).fetchone():
+                        fail(ErrorCode.DUPLICATE)
                     current=connection.execute('SELECT pair,state,available FROM media_files WHERE id=?',(snap['pair']['catalog_file_id'],)).fetchone()
                     issue=catalog_source_issue(current,snap['pair'])
                     if issue=='source_changed' and connection.execute('SELECT 1 FROM usage WHERE job_id=?',(id,)).fetchone():

@@ -10,9 +10,14 @@ from .accounting import UsageLedger,UsageSummary,Tokens
 from .alignment import Alignment,Discrepancy,analyze
 from .contracts import Job,Progress
 from .errors import Cancellation,EngineError,ErrorCode
-from .pipeline import PROMPT_VERSION,prepare,batches,translation_dispatch_request,estimate_input,validate_response,reconstruct
+from .pipeline import PROMPT_VERSION,prepare,batches,translation_dispatch_request,estimate_input,validate_response,reconstruct,split_failed_batch
 from .storage import MemoryBatchCache,JobRegistry,OutputDirectory,OutputReceipt,fingerprint
 from .subtitles import read_srt
+
+
+STRUCTURAL_RESPONSE_ERRORS=(ErrorCode.TARGET_CUE_COUNT,ErrorCode.TARGET_CUE_IDENTITY)
+MAX_SUBDIVISION_DEPTH=2
+RECOVERY_POLICY='structural-bisection-v1'
 
 
 @dataclass(frozen=True)
@@ -48,7 +53,7 @@ class SubtitleEngine:
             raise EngineError(ErrorCode.CONFIGURATION,'Pricing must correspond to the selected provider and model.')
         arabic=read_srt(job.arabic_path);english=read_srt(job.english_path)
         if job.expected_hashes is not None and job.expected_hashes!=(arabic.sha256,english.sha256):
-            raise EngineError(ErrorCode.INCOMPATIBLE,'Source fingerprints no longer match the authorized job.')
+            raise EngineError(ErrorCode.SOURCE_CHANGED,'Source fingerprints no longer match the authorized job.')
         if arabic.path==english.path or arabic.sha256==english.sha256:raise EngineError(ErrorCode.INCOMPATIBLE,'Both distinct bilingual inputs are required.')
         alignment=analyze(arabic,english,job.evidence)
         plan=prepare(arabic,english,alignment,job.options,acknowledge_unmatched=job.authorization.acknowledge_unmatched)
@@ -65,17 +70,8 @@ class SubtitleEngine:
             if progress:
                 try:progress(Progress(job.id,stage,completed,phase_total,requests,cached))
                 except Exception:pass  # Observability must not change processing or publication.
-        def execute(batch,request,phase):
-            nonlocal requests,cached
-            cancellation.check()
-            batch_key=fingerprint({**common,'phase':phase,'request':asdict(request),'targets':[t.cue.id for t in batch.targets],'reprocessing_job':job.id if job.reprocess else None})
-            # A newly authorized reprocess gets a fresh namespace; recovery of
-            # that same job, like an ordinary failed job, reuses completed batches.
-            saved=self.cache.get(batch_key)
-            if saved and isinstance(saved.get('response'),str):
-                try:result=validate_response(saved['response'],batch,job.options)
-                except EngineError:pass
-                else:cached+=1;report('batch-cached');return result
+        def dispatch_batch(batch,request,phase,batch_key):
+            nonlocal requests
             dispatch_base=translation_dispatch_request(request)
             dispatch=dispatch_base
             for attempt in range(job.options.retry.attempts):
@@ -101,7 +97,7 @@ class SubtitleEngine:
                 except EngineError as exc:error=exc
                 except Exception:error=EngineError(ErrorCode.INVALID_RESPONSE,'Adapter or response validation failed.',uncertain_charge=True)
                 detail=None
-                if error and error.code==ErrorCode.INVALID_RESPONSE:
+                if error and error.code in (ErrorCode.INVALID_RESPONSE,*STRUCTURAL_RESPONSE_ERRORS):
                     detail=str(error)
                 elif error is None:
                     notes=[]
@@ -130,7 +126,7 @@ class SubtitleEngine:
                 if not may_retry or attempt+1>=job.options.retry.attempts:raise error
                 delay=max(job.options.retry.initial_delay*2**attempt,error.retry_after or 0)
                 if delay>job.options.retry.maximum_delay:raise error
-                if error.code==ErrorCode.INVALID_RESPONSE:
+                if error.code in (ErrorCode.INVALID_RESPONSE,*STRUCTURAL_RESPONSE_ERRORS):
                     decisions='translate, keep, uncertain'
                     ids=json.dumps([t.cue.id for t in batch.targets],ensure_ascii=False)
                     correction='translate'
@@ -139,6 +135,56 @@ class SubtitleEngine:
                     if estimate_input(revised)<=job.options.max_input_estimate:dispatch=revised
                 report('retry-wait');cancellation.wait(delay)
             raise AssertionError('retry policy must make at least one attempt')
+
+        def execute(batch,request,phase,depth=0,parent=None,branch=None):
+            nonlocal cached
+            cancellation.check()
+            identity={**common,'phase':phase,'request':asdict(request),'targets':[t.cue.id for t in batch.targets],
+                      'reprocessing_job':job.id if job.reprocess else None}
+            # Retain the ordinary cache key exactly. Recovery children have a
+            # deterministic, distinct namespace linked to their original parent.
+            if parent is not None:
+                identity.update(recovery_policy=RECOVERY_POLICY,parent_batch=parent,branch=branch)
+            batch_key=fingerprint(identity)
+            saved=self.cache.get(batch_key)
+            if saved and isinstance(saved.get('response'),str):
+                try:result=validate_response(saved['response'],batch,job.options)
+                except EngineError:pass
+                else:cached+=1;report('batch-cached');return result
+
+            marker_key=fingerprint({'recovery_policy':RECOVERY_POLICY,'job':job.id,'batch':batch_key})
+            marker=self.cache.get(marker_key) if depth<MAX_SUBDIVISION_DEPTH else None
+            def recover(children):
+                report('batch-recovering')
+                rows=[]
+                for branch_index,child in enumerate(children):
+                    result=execute(child,child.request,phase,depth+1,batch_key,branch_index)
+                    rows.extend(result.response['cues'])
+                # The parent must pass the same validator as an ordinary
+                # response before it can become a reusable successful batch.
+                result=validate_response(json.dumps({'cues':rows},ensure_ascii=False),batch,job.options)
+                self.cache.put(batch_key,{'response':json.dumps(result.response,ensure_ascii=False)})
+                return result
+
+            if marker:
+                children=split_failed_batch(batch,plan,job.options)
+                partition=fingerprint([asdict(child.request) for child in children])
+                if children and marker.get('partition')==partition:
+                    return recover(children)
+            try:
+                return dispatch_batch(batch,request,phase,batch_key)
+            except EngineError as error:
+                if error.code not in STRUCTURAL_RESPONSE_ERRORS or depth>=MAX_SUBDIVISION_DEPTH:
+                    raise
+                children=split_failed_batch(batch,plan,job.options)
+                if not children:
+                    raise
+                # Persist a deterministic partition before requesting any
+                # children. A resumed job can reuse the validated child entries
+                # without paying for the failed parent again.
+                self.cache.put(marker_key,{'partition':fingerprint([asdict(child.request) for child in children])})
+                return recover(children)
+
         try:
             report('aligned')
             for batch in work:

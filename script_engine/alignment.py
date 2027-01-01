@@ -141,6 +141,93 @@ def _automatic(a,e):
     return rate,offset,score,reliable
 
 
+def _speech_intervals(cues):
+    """Join adjacent dialogue slots into boundary events, independent of segmentation."""
+    intervals=[]
+    for cue in cues:
+        if not cue.speech:
+            continue
+        if intervals and cue.start_ms<=intervals[-1][1]+200:
+            intervals[-1]=(intervals[-1][0],max(intervals[-1][1],cue.end_ms))
+        else:
+            intervals.append((cue.start_ms,cue.end_ms))
+    return tuple(intervals)
+
+
+def _boundary_score(a,e,scale,offset):
+    # A distinct start and end match is stronger evidence than a cue's overlap
+    # alone. Match each boundary at most once and penalize unmatched tracks.
+    def ratio(left,right):
+        i=j=hits=0
+        while i<len(left) and j<len(right):
+            delta=left[i]*scale+offset-right[j]
+            if abs(delta)<=500:
+                hits+=1;i+=1;j+=1
+            elif delta<0:i+=1
+            else:j+=1
+        return 2*hits/(len(left)+len(right))
+    return (ratio([x[0] for x in a],[x[0] for x in e])+
+            ratio(sorted(x[1] for x in a),sorted(x[1] for x in e)))/2
+
+
+def _boundary_anchors(a,e):
+    """Find bounded local three-event patterns independent of global offset."""
+    starts_a=[x[0] for x in a];starts_e=[x[0] for x in e]
+    step=max(1,(len(a)-2+119)//120)
+    matches=[]
+    for i in range(1,len(a)-1,step):
+        x=starts_a[i]
+        span=starts_a[i+1]-starts_a[i-1]
+        if span<2000:continue
+        lo=max(1,bisect_left(starts_e,.94*x-120_000))
+        hi=min(len(e)-1,bisect_right(starts_e,1.06*x+120_000))
+        local=[]
+        for j in range(lo,hi):
+            y=starts_e[j]
+            scale=(starts_e[j+1]-starts_e[j-1])/span
+            if not .94<=scale<=1.06:continue
+            residual=abs((y-starts_e[j-1])-scale*(x-starts_a[i-1]))
+            duration=abs((e[j][1]-y)-scale*(a[i][1]-x))
+            if residual<=500 and duration<=max(750,(a[i][1]-x)*.5):
+                local.append((residual+duration*.25,x,y))
+        # Retain at most two plausible local patterns. Distant, distributed
+        # corroboration decides which, if any, is the corresponding dialogue.
+        matches.extend(sorted(local)[:2])
+    return matches
+
+
+def _drift_fit(a,e,legacy):
+    """Infer a bounded affine transform from widely separated speech boundaries."""
+    if len(a)<8 or len(e)<8 or a[-1][0]-a[0][0]<30_000:
+        return None
+    span=a[-1][0]-a[0][0]
+    observations=_boundary_anchors(a,e)
+    early=sorted(q for q in observations if q[1]<=a[0][0]+span/3)[:12]
+    late=sorted(q for q in observations if q[1]>=a[0][0]+span*2/3)[:12]
+    candidates={(1.,0.),legacy}
+    for _,x1,y1 in early:
+        for _,x2,y2 in late:
+            if x2-x1<span*.4:continue
+            rate=(y2-y1)/(x2-x1)
+            offset=y1-rate*x1
+            if .94<=rate<=1.06 and abs(offset)<=120_000:
+                candidates.add((rate,offset))
+    ranked=sorted(((_boundary_score(a,e,rate,offset),rate,offset) for rate,offset in candidates),
+                  key=lambda row:(row[0],-abs(row[1]-1),-abs(row[2])),reverse=True)
+    score,rate,offset=ranked[0]
+    competing=[value for value,r,o in ranked[1:] if max(abs((r-rate)*x+o-offset) for x in (a[0][0],a[-1][0]))>750]
+    if score<.72 or score-max(competing,default=0.)<.05:
+        return None
+    starts=[x[0] for x in e];ends=sorted(x[1] for x in e)
+    parts=[a[i*len(a)//3:(i+1)*len(a)//3] for i in range(3)]
+    # Both ends of dialogue islands must agree in every third of the track.
+    if any(sum(abs(_nearest(starts,x*rate+offset)-x*rate-offset)<=500 and
+               abs(_nearest(ends,y*rate+offset)-y*rate-offset)<=700
+               for x,y in part)/len(part)<.5 for part in parts):
+        return None
+    return rate,offset,score
+
+
 def _anchor_fit(arabic,english,anchors):
     aa={c.id:c for c in arabic};ee={c.id:c for c in english}
     try:points=sorted((aa[x.arabic_id].start_ms,ee[x.english_id].start_ms) for x in anchors)
@@ -203,12 +290,20 @@ def _groups(arabic,english,edges):
     return tuple(groups)
 
 
-def _attributions(groups,edges,arabic,english):
+def _attributions(groups,edges,arabic,english,timeline):
     aa={c.id:c for c in arabic};ee={c.id:c for c in english};by={(e.arabic_id,e.english_id):e for e in edges};result=[]
     for g in groups:
         if len(g.arabic_ids)==len(g.english_ids)==1:
             a,e=aa[g.arabic_ids[0]],ee[g.english_ids[0]];edge=by[a.id,e.id]
-            if a.speech and e.speech and a.speech_turns==e.speech_turns and min(edge.arabic_coverage,edge.english_coverage)>=.55:
+            coverage=min(edge.arabic_coverage,edge.english_coverage)
+            # A single, uncontested slot may have different display duration.
+            # Accept a contained interval only with strongly corroborated timing
+            # and agreement at a dialogue boundary.
+            contained=(timeline.reliable_conversion and coverage>=.33 and
+                       max(edge.arabic_coverage,edge.english_coverage)>=.85 and
+                       min(abs(timeline.english_ms(a.start_ms)-e.start_ms),
+                           abs(timeline.english_ms(a.end_ms)-e.end_ms))<=400)
+            if a.speech and e.speech and a.speech_turns==e.speech_turns and (coverage>=.55 or contained):
                 result.append(Attribution(a.id,(e.id,),e.speech,'one-to-one'))
         elif len(g.arabic_ids)==2 and len(g.english_ids)==1:
             e=ee[g.english_ids[0]];lines=e.speech.splitlines();sources=[aa[i] for i in g.arabic_ids]
@@ -266,19 +361,58 @@ def analyze(arabic: Subtitle,english: Subtitle,evidence: PairEvidence) -> Alignm
     validate_languages(arabic,english)
     if not evidence.identity_confirmed and not evidence.anchors:
         raise EngineError(ErrorCode.INCOMPATIBLE,'Media identity or verified dialogue anchors are required to confirm this pair.')
-    a,e=arabic.cues,english.cues;starts_a=[c.start_ms for c in a];starts_e=[c.start_ms for c in e]
+    a,e=arabic.cues,english.cues
+    spoken_a=tuple(c for c in a if c.speech);spoken_e=tuple(c for c in e if c.speech)
+    if not spoken_a or not spoken_e:
+        raise EngineError(ErrorCode.INCOMPATIBLE,'Both subtitles must contain identifiable dialogue.')
+    starts_a=[c.start_ms for c in spoken_a];starts_e=[c.start_ms for c in spoken_e]
     if evidence.anchors:
-        scale,offset,residual=_anchor_fit(a,e,evidence.anchors);score=_score(starts_a,starts_e,scale,offset);reliable=True;basis='verified-dialogue-anchors'
+        scale,offset,residual=_anchor_fit(a,e,evidence.anchors)
+        score=_score(starts_a,starts_e,scale,offset);reliable=True;basis='verified-dialogue-anchors'
     else:
-        scale,offset,score,reliable=_automatic(starts_a,starts_e);residual=None;basis='start-event-correlation'
-    edges=_edges(a,e,scale,offset);matched_a={x.arabic_id for x in edges};matched_e={x.english_id for x in edges}
-    ar_ratio=len(matched_a)/len(a);en_ratio=len(matched_e)/len(e)
-    if min(ar_ratio,en_ratio)<.70 or (not evidence.anchors and score<.30):
-        raise EngineError(ErrorCode.INCOMPATIBLE,'Insufficient bilingual timing agreement for safe processing.')
+        scale,offset,score,reliable=_automatic(starts_a,starts_e)
+        residual=None;basis='start-event-correlation'
+    captions_a=tuple(c for c in a if not c.speech);captions_e=tuple(c for c in e if not c.speech)
+    def evidence_for(rate,shift):
+        links=_edges(spoken_a,spoken_e,rate,shift)
+        matched_a={x.arabic_id for x in links};matched_e={x.english_id for x in links}
+        # A translated caption may have no recognizable label on the other
+        # track. Exclude it from the dialogue coverage denominator only if it
+        # has no spoken match and strongly agrees with an explicit caption.
+        caption_only_a={edge.arabic_id for edge in _edges(spoken_a,captions_e,rate,shift)
+                        if edge.arabic_id not in matched_a and min(edge.arabic_coverage,edge.english_coverage)>=.8}
+        caption_only_e={edge.english_id for edge in _edges(captions_a,spoken_e,rate,shift)
+                        if edge.english_id not in matched_e and min(edge.arabic_coverage,edge.english_coverage)>=.8}
+        return links,matched_a,matched_e,len(matched_a)/max(1,len(spoken_a)-len(caption_only_a)),len(matched_e)/max(1,len(spoken_e)-len(caption_only_e))
+    edges,matched_a,matched_e,ar_ratio,en_ratio=evidence_for(scale,offset)
+    boundary_verified=False
+    if not evidence.anchors and (not reliable or min(ar_ratio,en_ratio)<.85 or score<.65):
+        islands_a=_speech_intervals(spoken_a);islands_e=_speech_intervals(spoken_e)
+        legacy_boundary=_boundary_score(islands_a,islands_e,scale,offset)
+        drift=_drift_fit(islands_a,islands_e,(scale,offset))
+        departure=max(abs((scale-1)*x+offset) for x in (starts_a[0],starts_a[-1]))
+        if drift is not None and (drift[2]>legacy_boundary+.04 or
+                                  not reliable and (departure>1500 or min(ar_ratio,en_ratio)<.70 or score<.30)):
+            rate,shift,boundary=drift
+            candidate=evidence_for(rate,shift)
+            if min(candidate[3:])>=.70:
+                scale,offset=rate,shift
+                edges,matched_a,matched_e,ar_ratio,en_ratio=candidate
+                score=_score(starts_a,starts_e,scale,offset)
+                reliable=True;basis='speech-boundary-correlation';boundary_verified=True
+        # Do not apply a substantial uncorroborated retiming merely because an
+        # incidental cluster of starts happened to score highest.
+        departure=max(abs((scale-1)*x+offset) for x in (starts_a[0],starts_a[-1]))
+        if not reliable and departure>1500:
+            scale,offset=1.,0.
+            score=_score(starts_a,starts_e,scale,offset)
+            edges,matched_a,matched_e,ar_ratio,en_ratio=evidence_for(scale,offset)
+    if min(ar_ratio,en_ratio)<.70 or (not evidence.anchors and not boundary_verified and score<.30):
+        raise EngineError(ErrorCode.INCOMPATIBLE,'Insufficient corroborated bilingual timing agreement for safe processing.')
     timeline=Timeline(scale,offset,reliable,basis,score,ar_ratio,en_ratio,residual)
     groups=_groups(a,e,edges)
     discrepancies=tuple(Discrepancy(lang,c.id,c.timestamp,c.text,'unmatched_spoken_or_unclassified' if c.speech else 'non-dialogue') for lang,cues,matched in [('arabic',a,matched_a),('english',e,matched_e)] for c in cues if c.id not in matched)
-    return Alignment(timeline,edges,groups,_attributions(groups,edges,a,e),discrepancies)
+    return Alignment(timeline,edges,groups,_attributions(groups,edges,a,e,timeline),discrepancies)
 
 
 def converted_cues(english: Subtitle,timeline: Timeline) -> tuple[Cue,...]:

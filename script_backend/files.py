@@ -54,6 +54,20 @@ def catalog_source_issue(row, pair):
     return None
 
 
+def authorized_catalog_issue(connection, pair):
+    file_id=pair.get('catalog_file_id')
+    if not file_id:
+        return None
+    row=connection.execute('SELECT pair,state,available FROM media_files WHERE id=?',(file_id,)).fetchone()
+    for choice in connection.execute("SELECT language,name,digest FROM subtitle_choices WHERE file_id=? AND language IN ('ar','en')",(file_id,)):
+        key='arabic' if choice['language']=='ar' else 'english'
+        if choice['name']!=Path(pair[key]).name or choice['digest']!=pair[key+'_hash']:
+            return 'source_changed'
+    if row and row['available'] and row['state']=='stabilizing':
+        return None  # Unrelated sidecar events do not invalidate verified sources.
+    return catalog_source_issue(row,pair)
+
+
 def verify_pair(config, pair):
     try:
         a = checked_path(pair['arabic'], config.input_roots)
@@ -97,6 +111,9 @@ class JournaledOutput(OutputDirectory):
             row = connection.execute('SELECT command FROM jobs WHERE id=?', (self.job_id,)).fetchone()
             if row['command']:
                 raise EngineError(ErrorCode.CANCELLED, 'Processing interrupted.')
+            issue=authorized_catalog_issue(connection,self.pair)
+            if issue:
+                raise EngineError(issue,'Authorized subtitle selection changed.')
             connection.execute('UPDATE jobs SET intent=? WHERE id=?', (encode(intent), self.job_id))
 
     def publication_collision(self):

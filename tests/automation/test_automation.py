@@ -595,6 +595,15 @@ class AutomationTests(TestCase):
         self.assertEqual(result['blocked'],[{'item_ids':['sonarr:item:6'],'code':'english-missing'}])
         self.assertEqual(self.admit(season),result)
         self.assertEqual(len(self.ai.requests),before)
+        expected_jobs={row['job_id'] for row in single['accepted']+result['accepted']}
+        while expected_jobs:
+            job=self.manager.claim()
+            self.assertIn(job,expected_jobs)
+            self.manager.run(job)
+            self.assertEqual(self.manager.get(job)['state'],'completed')
+            expected_jobs.remove(job)
+        self.assertFalse((self.media/'Show.S02E06.ar.NOIR.srt').exists())
+        self.assertEqual(len(list(self.media.glob('Show.S02E*.ar.NOIR.srt'))),12)
         self.assertEqual(self.service.settings()['budget']['monthly'],'2')
         self.assertEqual(self.service.settings()['preferences']['mode'],'manual')
 
@@ -653,6 +662,258 @@ class AutomationTests(TestCase):
         remaining=self.admit(self.request('remaining',kind='series',works=['sonarr:1']))
         self.assertFalse(remaining['accepted'])
         self.assertTrue(all(item['code']=='already-enhanced' for item in remaining['skipped']))
+
+    def complete_current(self, request_id, *, item='sonarr:item:10'):
+        from script_engine.subtitles import read_srt
+        item_view=self.catalog.detail(item)
+        source=item_view['files'][0]['pair']
+        arabic=self.media/source['arabic']
+        english=self.media/source['english']
+        originals=(arabic.read_bytes(),english.read_bytes())
+        result=self.automation.admit(self.request(request_id,items=[item]),'owner')
+        self.assertEqual(len(result['accepted']),1,result)
+        job=result['accepted'][0]['job_id']
+        self.assertEqual(self.manager.claim(),job)
+        self.manager.run(job)
+        done=self.manager.get(job)
+        self.assertEqual(done['state'],'completed',done)
+        output=self.media/done['receipt']['path']
+        self.assertTrue(output.is_file())
+        self.assertEqual([(c.id,c.timestamp) for c in read_srt(output).cues],
+                         [(c.id,c.timestamp) for c in read_srt(arabic).cues])
+        self.assertEqual(originals,(arabic.read_bytes(),english.read_bytes()))
+        self.assertGreater(done['receipt']['cue_count'],0)
+        return job,output
+
+    def test_stage1201_missing_english_upload_to_publication(self):
+        self.add('Show','ar');self.sync();self.price()
+        self.service.set_budget({'currency':'USD','job':None,'monthly':'2'})
+        blocked=self.automation.admit(self.request('missing'),'owner')
+        self.assertEqual(blocked['blocked'][0]['code'],'english-missing')
+        source=self.add('Temporary','en').read_bytes()
+        result=self.automation.upload('sonarr:file:20','en','upload.srt',source)
+        self.assertEqual(result['state'],'ready')
+        self.assertEqual(result['pair']['english'],'Show.en.custom.srt')
+        self.assertEqual(self.ai.requests,[])
+        job,output=self.complete_current('after-upload')
+        self.assertEqual(output.name,'Show.ar.NOIR.srt')
+        self.assertGreater(len(self.ai.requests),0)
+        self.assertEqual(self.service.settings()['budget']['monthly'],'2')
+        self.assertEqual(self.service.settings()['preferences']['mode'],'manual')
+        self.observe('sonarr:file:20')
+        self.assertEqual(self.state(),'already-enhanced')
+        cache=self.service.ledger.cache_stats()
+        self.restart()
+        self.assertEqual(self.manager.get(job)['state'],'completed')
+        self.assertEqual(self.service.ledger.cache_stats(),cache)
+
+    def test_stage1201_identical_upload_after_authorized_source(self):
+        self.add('Show','ar');english=self.add('Show','en','en.hi');self.sync()
+        old=self.automation.admit(self.request('old-source'),'owner')['accepted'][0]['job_id']
+        initial=self.catalog.detail('sonarr:item:10')['files'][0]['pair']['id']
+        result=self.automation.upload('sonarr:file:20','en','replacement.srt',english.read_bytes())
+        self.assertEqual(result['state'],'ready')
+        self.assertNotEqual(result['pair']['id'],initial)
+        self.assertEqual(self.manager.claim(),old);self.manager.run(old)
+        self.assertEqual(self.manager.get(old)['state'],'blocked-prerequisites')
+        self.assertEqual(self.manager.get(old)['error'],'source_changed')
+        self.assertEqual(self.ai.requests,[])
+        job,_=self.complete_current('replacement-source')
+        self.assertNotEqual(job,old)
+        self.assertEqual(self.manager.get(old)['error'],'source_superseded')
+        self.assertEqual(self.manager.get(old)['state'],'cancelled')
+
+    def test_stage1201_new_media_identity_same_subtitles(self):
+        self.ready('Show');self.sync()
+        old=self.admit(self.request('old-media'))['accepted'][0]['job_id']
+        (self.media/'Show.mkv').write_bytes(b'updated-media')
+        self.observe('sonarr:file:20')
+        self.assertEqual(self.manager.claim(),old);self.manager.run(old)
+        self.assertEqual(self.manager.get(old)['error'],'source_changed')
+        self.complete_current('new-media')
+        self.assertEqual(self.manager.get(old)['error'],'source_superseded')
+
+    def test_stage1201_restore_same_authorized_source_and_admit_again(self):
+        _,english=self.ready('Show');self.sync()
+        original=english.read_bytes()
+        old=self.admit(self.request('before-source-change'))['accepted'][0]['job_id']
+        english.write_bytes(original.replace(b'Synthetic source',b'Updated source'))
+        self.observe('sonarr:file:20')
+        self.assertEqual(self.manager.claim(),old);self.manager.run(old)
+        self.assertEqual(self.manager.get(old)['state'],'blocked-prerequisites')
+        self.assertFalse(self.ai.requests)
+        english.write_bytes(original);self.observe('sonarr:file:20')
+        self.complete_current('restored-manual-authorization')
+        self.assertEqual(self.manager.get(old)['error'],'source_superseded')
+
+    def test_stage1201_source_change_during_worker_stops_further_dispatch(self):
+        _,english=self.ready('Show');self.sync();self.price()
+        prefs=self.service.settings()['preferences'];prefs.pop('mode');prefs['batch_size']=2
+        self.service.preferences(prefs)
+        job=self.admit(self.request('running-source'))['accepted'][0]['job_id']
+        fixture=FixtureHandler()
+        def replace_after_first(request,cancel):
+            response=fixture(request,cancel)
+            if len(self.ai.requests)==1:
+                english.write_bytes(english.read_bytes().replace(b'Synthetic source',b'Updated source'))
+            return response
+        self.ai.handler=replace_after_first
+        self.assertEqual(self.manager.claim(),job);self.manager.run(job)
+        self.assertEqual(self.manager.get(job)['state'],'blocked-prerequisites')
+        self.assertEqual(len(self.ai.requests),1)
+        self.assertFalse((self.media/'Show.ar.NOIR.srt').exists())
+        self.assertGreater(self.service.ledger.cache_stats()['entries'],0)
+        self.observe('sonarr:file:20')
+        self.assertEqual(self.manager.get(job)['error'],'source_changed_requires_cancel')
+        result=self.admit(self.request('new-source-before-cancel'))
+        self.assertEqual(result['blocked'][0]['code'],'source_changed_requires_cancel')
+
+    def test_stage1201_different_arabic_names_share_media_authorization(self):
+        self.ready('Show');self.sync()
+        old=self.admit(self.request('original'))['accepted'][0]['job_id']
+        ar=self.add('Show','ar','ara')
+        ar.write_bytes(ar.read_bytes().replace('عبارة'.encode(),'جملة'.encode()))
+        self.observe('sonarr:file:20')
+        from script_backend.files import file_hash
+        self.automation.select('sonarr:file:20','ar',ar.name,file_hash(ar))
+        duplicate=self.admit(self.request('different-arabic-active'))
+        self.assertEqual(duplicate['skipped'][0]['code'],'duplicate')
+        self.assertEqual(self.manager.claim(),old);self.manager.run(old)
+        self.assertEqual(self.manager.get(old)['state'],'blocked-prerequisites')
+        self.assertFalse(self.ai.requests)
+        self.complete_current('different-arabic-after-block')
+        self.assertEqual(self.manager.get(old)['error'],'source_superseded')
+
+    def test_stage1201_bazarr_arrival_and_rename(self):
+        self.add('Show','ar');self.sync()
+        self.assertEqual(self.state(),'english-missing')
+        english=self.add('Show','en');self.observe('sonarr:file:20')
+        self.assertEqual(self.state(),'ready')
+        target=english.with_name('Show.eng.srt');english.rename(target)
+        self.observe('sonarr:file:20')
+        self.assertEqual(self.catalog.detail('sonarr:item:10')['files'][0]['pair']['english'],target.name)
+        self.complete_current('bazarr-arrival')
+        self.assertTrue(target.exists())
+
+    def test_stage1201_manual_rename_delete_and_automatic(self):
+        self.ready('Show');self.sync()
+        en=self.add('Show','en','english');en.write_bytes(en.read_bytes().replace(b'Synthetic source',b'Alternative source'))
+        self.observe('sonarr:file:20')
+        from script_backend.files import file_hash
+        self.automation.select('sonarr:file:20','en',en.name,file_hash(en))
+        moved=en.with_name('Show.eng.srt');en.rename(moved)
+        self.observe('sonarr:file:20')
+        file=self.catalog.detail('sonarr:item:10')['files'][0]
+        self.assertEqual(file['choices']['en']['name'],moved.name)
+        self.assertEqual(file['pair']['english'],moved.name)
+        moved.unlink();self.observe('sonarr:file:20')
+        self.assertEqual(self.state(),'selection-invalid')
+        self.assertEqual(self.catalog.detail('sonarr:item:10')['files'][0]['choices']['en']['name'],moved.name)
+        self.automation.select('sonarr:file:20','en',None,None)
+        self.assertEqual(self.state(),'ready')
+        self.complete_current('automatic-restored')
+
+    def mux_embedded(self, streams, *, container='mkv', codec=None):
+        import subprocess,shutil
+        if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):
+            self.skipTest('FFmpeg and FFprobe are required')
+        command=['ffmpeg','-v','error','-y','-f','lavfi','-i','color=c=black:s=16x16:r=1:d=66']
+        for number,(language,flags,text) in enumerate(streams):
+            file=self.root/f'track{number}.srt'
+            file.write_bytes(srt([(i+1,t,t+3000,f'{text} {i+1}') for i,t in enumerate((10000,18000,26000,40000,50000,62000))]))
+            command.extend(['-i',str(file)])
+        command.extend(['-map','0:v','-c:v','mpeg4' if container=='mp4' else 'ffv1','-c:s',codec or ('mov_text' if container=='mp4' else 'srt')])
+        for number,(language,flags,_) in enumerate(streams):
+            command.extend(['-map',f'{number+1}:s:0',f'-metadata:s:s:{number}',f'language={language}',f'-disposition:s:{number}',flags])
+        target=self.media/f'Show.{container}'
+        command.append(str(target))
+        subprocess.run(command,check=True,timeout=30)
+        if container!='mkv':
+            (self.media/'Show.mkv').unlink()
+            self.transport.files[0]['path']=f'/media/Show.{container}'
+        return target
+
+    def test_stage1201_real_embedded_english_and_restart(self):
+        media=self.mux_embedded([('eng','forced','Forced dialogue'),('fra','default','French dialogue'),
+                                ('eng','0','Synthetic source')])
+        self.add('Show','ar')
+        from hashlib import sha256
+        original=sha256(media.read_bytes()).hexdigest()
+        self.sync()
+        self.assertEqual(self.state(),'ready')
+        file=self.catalog.detail('sonarr:item:10',embedded=True)['files'][0]
+        extracted=self.media/file['pair']['english']
+        self.assertIn('script-embedded',extracted.name)
+        self.assertEqual(len(list(self.media.glob('*.script-embedded-*.srt'))),1)
+        self.assertTrue(any(row['forced'] and row.get('stream_index') is not None for row in file['subtitles']))
+        self.assertFalse(any(row.get('language')=='fra' for row in file['subtitles']))
+        original_srt=extracted.read_bytes()
+        before=extracted.stat().st_mtime_ns
+        self.restart();self.sync()
+        self.assertEqual(self.state(),'ready')
+        self.assertEqual(extracted.stat().st_mtime_ns,before)
+        self.assertEqual(extracted.read_bytes(),original_srt)
+        self.complete_current('embedded-english')
+        self.assertEqual(sha256(media.read_bytes()).hexdigest(),original)
+
+    def test_stage1201_real_embedded_arabic_and_mp4_conversion(self):
+        self.mux_embedded([('ara','default','عبارة عربية تجريبية')],container='mp4')
+        self.add('Show','en');self.sync()
+        self.assertEqual(self.state(),'ready')
+        selected=self.catalog.detail('sonarr:item:10')['files'][0]['pair']['arabic']
+        self.assertIn('script-embedded',selected)
+        _,output=self.complete_current('embedded-arabic')
+        self.assertEqual(output.name,'Show.ar.NOIR.srt')
+
+    def test_stage1201_embedded_ambiguity_explicit_stream_and_external_priority(self):
+        self.mux_embedded([('eng','0','Synthetic source'),('eng','0','Alternative source')])
+        self.add('Show','ar');self.sync()
+        self.assertEqual(self.state(),'embedded-selection-required')
+        file=self.catalog.detail('sonarr:item:10',embedded=True)['files'][0]
+        self.assertEqual(len(list(self.media.glob('*.script-embedded-*.srt'))),0)
+        rows=[r for r in file['subtitles'] if r.get('extractable')]
+        self.assertEqual(len(rows),2)
+        selected=self.automation.select('sonarr:file:20','en',rows[1]['name'],rows[1]['digest'])
+        self.assertEqual(selected['state'],'ready')
+        self.add('Show','en');self.observe('sonarr:file:20')
+        self.assertIn('script-embedded',self.catalog.detail('sonarr:item:10')['files'][0]['pair']['english'])
+        self.automation.select('sonarr:file:20','en',None,None)
+        self.assertEqual(self.catalog.detail('sonarr:item:10')['files'][0]['pair']['english'],'Show.en.srt')
+        self.complete_current('external-priority')
+
+    def test_stage1201_incompatible_external_falls_back_to_actual_ass_stream(self):
+        self.mux_embedded([('eng','default','Synthetic source')],codec='ass')
+        self.add('Show','ar')
+        english=self.media/'Show.en.srt'
+        incompatible=srt([(1,500000,504000,'First line.'),(2,700000,704000,'Second line.')])
+        english.write_bytes(incompatible)
+        self.sync()
+        self.assertEqual(self.state(),'ready')
+        selected=self.catalog.detail('sonarr:item:10')['files'][0]['pair']['english']
+        self.assertIn('script-embedded',selected)
+        self.complete_current('fallback-ass')
+        self.assertEqual(english.read_bytes(),incompatible)
+
+    def test_stage1201_embedded_image_unsupported(self):
+        import subprocess,shutil,struct
+        if not shutil.which('ffmpeg'):
+            self.skipTest('FFmpeg is required')
+        # PGS presentation/end segments identify a real bitmap subtitle stream.
+        pgs=self.root/'bitmap.sup'
+        pcs=struct.pack('>HHBHB BBB',16,16,0x10,0,0x80,0,0,0)
+        pgs.write_bytes(b'PG'+struct.pack('>IIBH',90000,90000,0x16,len(pcs))+pcs+
+                        b'PG'+struct.pack('>IIBH',90000,90000,0x80,0))
+        subprocess.run(['ffmpeg','-v','error','-y','-f','lavfi','-i','color=s=16x16:r=1:d=3','-f','sup','-i',str(pgs),
+                        '-map','0:v','-map','1:s','-c:v','ffv1','-c:s','copy','-metadata:s:s:0','language=eng',
+                        str(self.media/'Show.mkv')],check=True,timeout=30)
+        self.add('Show','ar');self.sync()
+        self.assertEqual(self.state(),'unsupported-format')
+        rows=self.catalog.detail('sonarr:item:10',embedded=True)['files'][0]['subtitles']
+        bitmap=next(r for r in rows if r.get('format')=='hdmv_pgs_subtitle')
+        self.assertEqual(bitmap['reason'],'embedded_image_unsupported')
+        self.assertFalse(bitmap['extractable'])
+        self.assertEqual(len(list(self.media.glob('*.script-embedded-*.srt'))),0)
+        self.assertFalse(self.ai.requests)
 
     def test_individual_recovery_after_english_subtitle_replacement(self):
         self.assert_changed_source_recovery('episode')

@@ -49,8 +49,8 @@ class ContextualQualityTests(unittest.TestCase):
         self.assertNotIn('3',{r['id'] for r in p['bilingual_context_only']['arabic']})
         self.assertIn('third-party insult',batch.request.system)
         self.assertIn('gender, number, tense',batch.request.system)
-        self.assertIn('medical, legal, financial',batch.request.system)
-        self.assertIn('sarcastic effect',batch.request.system)
+        self.assertIn('specialist terms and cultural references',batch.request.system)
+        self.assertIn('irony, sarcasm',batch.request.system)
         self.assertTrue(any('blood test' in b.request.user and 'recurring_reference_context_only' in b.request.user for b in work))
         self.assertTrue(all(estimate_input(b.request)<=opts.max_input_estimate for b in work))
         # Context IDs remain forbidden output, regardless of the mock's interpretation.
@@ -82,7 +82,9 @@ class ContextualQualityTests(unittest.TestCase):
         for batch in work:
             payload=json.loads(batch.request.user)
             system=translation_dispatch_request(batch.request).system
-            for phrase in ('silently paraphrase','Then silently verify','figurative from literal','damages Arabic grammar','changes an action or domain term','keep it even if the English wording differs'):
+            for phrase in ('surrounding turns and replies','figurative and literal senses',
+                           'Check each edit against the scene','Avoid cosmetic edits',
+                           'Keep an accurate, natural rendering exactly'):
                 self.assertIn(phrase,system)
             self.assertTrue(all(t.existing for t in batch.targets))
             self.assertTrue(all(t.english or t.group_id for t in batch.targets))
@@ -107,10 +109,13 @@ class ContextualQualityTests(unittest.TestCase):
         a,e,opts,plan,work=self.pair([(i,i*7000,i*7000+5000,ar,en) for i,(en,ar,_,_) in enumerate(examples,1)])
         decisions={str(i):(decision,text) for i,(_,_,decision,text) in enumerate(examples,1)}
         texts=dict(plan.preserved)
-        self.assertEqual(PROMPT_VERSION,'script-cinematic-arabic-6')
+        self.assertEqual(PROMPT_VERSION,'script-cinematic-arabic-9')
         for batch in work:
             system=translation_dispatch_request(batch.request).system
-            for phrase in ('adapt crude anatomical curses into strong, idiomatic Arabic insults','Translate genuine sexual or anatomical meaning accurately','Several natural Arabic phrasings may be equally valid','Keep an already faithful Arabic cue exactly'):
+            for phrase in ('A conventional curse need not name anatomy',
+                           'Preserve explicit sexual or anatomical meaning',
+                           'intensifiers','sexual insults','friendly vulgar banter',
+                           'Avoid censorship, escalation and fixed substitutions'):
                 self.assertIn(phrase,system)
             self.assertNotIn('review_candidate',json.loads(batch.request.user)['target_cues'][0])
             texts.update(validate_response(response(batch,decisions),batch,opts).texts)
@@ -118,6 +123,43 @@ class ContextualQualityTests(unittest.TestCase):
         self.assertEqual([(c.id,c.timestamp) for c in final],[(c.id,c.timestamp) for c in a.cues])
         for cue,(_,original,decision,correction) in zip(final,examples):
             self.assertEqual(cue.text,original if decision=='keep' else correction)
+
+    def test_cinematic_dialogue_across_batch_boundaries(self):
+        # Editorial examples exercise transport and preservation, not model quality.
+        examples=[
+            ('Did you hear the one about the clock?', 'هل سمعت نكتة الساعة؟', ''),
+            ('Never mind. Bad timing.', '<i>دعك منها، فات أوانها.</i>', ''),
+            ('- Nice landing.\n- We lost a wing.', '- هبوط رائع.\n- فقدنا جناحاً.', ''),
+            ('You lucky bastard!', 'أنت محظوظ.', 'يا لك من وغد محظوظ!'),
+            ('I... I never said she stole it.', 'قلت إنها سرقته.', 'أنا... أنا لم أقل إنها سرقته.'),
+            ('Get the fucking door!', 'افتح الباب اللعين!', 'افتح الباب حالاً!'),
+            ('They slept together.', 'ناما معاً.', 'تضاجعا.'),
+            ('She said they had sex.', 'قالت إنهما تضاجعا.', ''),
+        ]
+        rows=[(i,i*4000,i*4000+3500,ar,en) for i,(en,ar,_) in enumerate(examples,1)]
+        a,e,opts,plan,work=self.pair(rows,batch_size=1)
+        self.assertEqual(len(work),len(examples))
+        texts=dict(plan.preserved)
+        for batch,(_,_,edit) in zip(work,examples):
+            request=translation_dispatch_request(batch.request)
+            self.assertIn('creative localization',request.system)
+            self.assertIn('puns and punchlines',request.system)
+            self.assertIn('hesitation, interruptions, repetition',request.system)
+            self.assertIn('Never invent or explain a joke',request.system)
+            self.assertIn('Keep a working Arabic pun',request.system)
+            self.assertIn('Specify giver or recipient only where explicit',request.system)
+            self.assertIn('over automatic اللعين',request.system)
+            self.assertLessEqual(len(request.system.encode()),3000)
+            cue_id=batch.targets[0].cue.id
+            if cue_id in ('1','7'):
+                context=json.loads(request.user)['bilingual_context_only']
+                for track in ('arabic','english'):
+                    self.assertIn(str(int(cue_id)+1),[row['id'] for row in context[track]])
+            choice=('translate',edit) if edit else ('keep','')
+            texts.update(validate_response(response(batch,{cue_id:choice}),batch,opts).texts)
+        final,_=reconstruct(plan,texts,opts)
+        self.assertEqual([(c.id,c.timestamp) for c in final],[(c.id,c.timestamp) for c in a.cues])
+        self.assertEqual([c.text for c in final],[edit or ar for _,ar,edit in examples])
 
     def test_selective_review_accept_revert_correct_uncertain_with_exact_original(self):
         rows=[(1,1000,5000,'\u202bأنا من فحصتك.','I examined you.'),
