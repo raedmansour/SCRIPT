@@ -22,7 +22,7 @@ function Cost({value}:{value:Money|null|undefined}){const {t}=useI18n();return <
 function UsageDetails({data}:{data:Usage}){
  const {t}=useI18n();const u=data.usage;
  const costs=[['Estimated cost',u.known_estimated_request_cost],['Calculated cost',u.known_calculated_cost],['Provider-reported cost',u.known_provider_reported_cost],['Verified billing',u.actual_billing]] as const;
- return <div className="form-body"><div className="usage-metrics">{[['Processing duration (seconds)',u.duration_seconds===null?null:Math.round(u.duration_seconds)],['Requests',u.requests],['Input tokens',u.provider_tokens.input],['Output tokens',u.provider_tokens.output]].filter(([,value])=>value!==null&&Number(value)>0).map(([label,value])=><div key={label}><small>{t(String(label))}</small><strong>{value}</strong></div>)}</div>
+ return <div className="form-body"><div className="usage-metrics">{[['Processing duration (seconds)',u.duration_seconds===null?null:Math.round(u.duration_seconds)],['Requests',u.requests],['Input tokens',u.provider_tokens.input],['Output tokens',u.provider_tokens.output],['Reasoning tokens',u.provider_tokens.reasoning]].filter(([,value])=>value!==null&&Number(value)>0).map(([label,value])=><div key={label}><small>{t(String(label))}</small><strong>{value}</strong></div>)}</div>
  {costs.filter(([,value])=>value).map(([label,value])=><p key={label}>{t(label)}: <Cost value={value}/></p>)}{!costs.some(([,value])=>value)&&<p className="muted">{t('Actual spending unavailable')}</p>}
  {!!data.uncertain_requests&&<p>{t('Uncertain charges')}: {data.uncertain_requests}</p>}</div>
 }

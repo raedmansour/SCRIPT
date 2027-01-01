@@ -16,7 +16,7 @@ class ProvidersTest(unittest.TestCase):
     def setUp(self):self.credentials=FixtureCredentials();self.cancel=Cancellation();self.request=GenerationRequest('System instruction','{"target":"synthetic"}',321)
     def adapter(self,kind,handler=None,**settings):
         if kind==ProviderKind.CUSTOM:settings.setdefault('endpoint','http://127.0.0.1:9999/v1')
-        config=ProviderConfig('p',kind,model='fixture-model',credential_ref='primary',**settings)
+        config=ProviderConfig('p',kind,model=settings.pop('model','fixture-model'),credential_ref='primary',**settings)
         transport=MockTransport(handler or (lambda r,c:chat_response('synthetic')))
         return ProviderRegistry([config],self.credentials,transport).adapter(Selection('p')),transport
 
@@ -31,6 +31,63 @@ class ProvidersTest(unittest.TestCase):
                 if kind==ProviderKind.DEEPSEEK:self.assertEqual(body['thinking'],{'type':'disabled'})
                 if kind==ProviderKind.OPENROUTER:self.assertEqual(body['provider'],{'allow_fallbacks':False,'require_parameters':True,'only':['upstream-fixture']});self.assertNotIn('models',body)
                 self.assertEqual(result.tokens,Tokens(100,30,20,3,0));self.assertEqual(result.resolved_model,'fixture-model')
+
+    def test_reasoning_effort_and_usage(self):
+        for kind,model,levels in (
+            (ProviderKind.OPENAI,'gpt-6.2-sol',('low','medium','high')),
+            (ProviderKind.DEEPSEEK,'deepseek-flash',('low','high')),
+            (ProviderKind.DEEPSEEK,'deepseek-v4-pro',('low','high')),
+        ):
+            adapter,transport=self.adapter(kind,lambda r,c:chat_response('synthetic',model),model=model)
+            for level in levels:
+                with self.subTest(model=model,level=level):
+                    result=adapter.generate(replace(self.request,reasoning_effort=level),self.cancel)
+                    body=json.loads(transport.requests[-1].body)
+                    self.assertEqual(body['reasoning_effort'],level)
+                    self.assertEqual(body['messages'][0]['content'],self.request.system)
+                    self.assertEqual(body['response_format'],{'type':'json_object'})
+                    self.assertEqual(result.tokens,Tokens(100,30,20,3,0))
+                    if kind==ProviderKind.DEEPSEEK:self.assertEqual(body['thinking'],{'type':'enabled'})
+            adapter.generate(self.request,self.cancel)
+            body=json.loads(transport.requests[-1].body)
+            self.assertNotIn('reasoning_effort',body)
+            if kind==ProviderKind.DEEPSEEK:self.assertEqual(body['thinking'],{'type':'disabled'})
+            else:self.assertNotIn('thinking',body)
+
+    def test_unsupported_effort_is_rejected_before_transport(self):
+        for kind,model in ((ProviderKind.OPENAI,'gpt-4o'),(ProviderKind.DEEPSEEK,'deepseek-flash'),
+                           (ProviderKind.GEMINI,'gemini-3-pro-preview'),(ProviderKind.CUSTOM,'gpt-6.2-sol'),
+                           (ProviderKind.OPENROUTER,'unknown/model'),(ProviderKind.OLLAMA,'unknown')):
+            with self.subTest(model=model):
+                adapter,transport=self.adapter(kind,model=model)
+                with self.assertRaises(EngineError) as ctx:
+                    adapter.generate(replace(self.request,reasoning_effort='medium'),self.cancel)
+                self.assertEqual(ctx.exception.code,ErrorCode.CONFIGURATION)
+                self.assertFalse(transport.requests)
+
+    def test_discovered_reasoning_controls(self):
+        def router(r,c):
+            if r.url.endswith('/models'):
+                return response({'data':[{'id':'vendor/model','reasoning':{'supported_efforts':['high','low','max']}},
+                                         {'id':'vendor/plain','reasoning':{'supports_max_tokens':True}}]})
+            return chat_response('synthetic','vendor/model')
+        adapter,transport=self.adapter(ProviderKind.OPENROUTER,router,model='vendor/model')
+        models=adapter.models(self.cancel)
+        self.assertEqual(models[0].reasoning_levels,('low','high'))
+        self.assertFalse(models[1].reasoning_levels)
+        adapter.generate(replace(self.request,reasoning_effort='low',verified_efforts=models[0].reasoning_levels),self.cancel)
+        self.assertEqual(json.loads(transport.requests[-1].body)['reasoning'],{'effort':'low'})
+
+        def local(r,c):
+            if r.url.endswith('/tags'):return response({'models':[{'name':'gpt-oss:latest'}]})
+            if r.url.endswith('/show'):return response({'thinking':{'values':['low','medium','high']}})
+            return response({'model':'gpt-oss:latest','done':True,'message':{'content':'synthetic','thinking':'private'}})
+        adapter,transport=self.adapter(ProviderKind.OLLAMA,local,model='gpt-oss')
+        check=adapter.test_connection(self.cancel)
+        self.assertTrue(check.selected_model_listed)
+        result=adapter.generate(replace(self.request,reasoning_effort='medium',verified_efforts=check.reasoning_levels['gpt-oss:latest']),self.cancel)
+        self.assertEqual(result.text,'synthetic')
+        self.assertEqual(json.loads(transport.requests[-1].body)['think'],'medium')
 
     def test_openrouter_reported_cost_and_routing_failure(self):
         a,t=self.adapter(ProviderKind.OPENROUTER,lambda r,c:chat_response('synthetic',usage={'prompt_tokens':10,'completion_tokens':5,'cost':.003},provider='Upstream'))
@@ -49,6 +106,13 @@ class ProvidersTest(unittest.TestCase):
         result=a.generate(self.request,self.cancel);req=t.requests[-1];body=json.loads(req.body)
         self.assertTrue(req.url.endswith('/models/fixture-model:generateContent'));self.assertEqual(req.headers['x-goog-api-key'],self.credentials.values['primary']);self.assertNotIn(self.credentials.values['primary'],req.url)
         self.assertEqual(body['systemInstruction']['parts'][0]['text'],self.request.system);self.assertEqual(body['generationConfig']['responseMimeType'],'application/json');self.assertEqual(result.text,'synthetic');self.assertEqual(result.tokens,Tokens(100,37,20,7))
+        self.assertNotIn('thinkingConfig',body['generationConfig'])
+        a,t=self.adapter(ProviderKind.GEMINI,lambda r,c:response({'modelVersion':'gemini-3-flash-preview',
+            'candidates':[{'content':{'parts':[{'text':'synthetic'}]},'finishReason':'STOP'}],
+            'usageMetadata':{'promptTokenCount':100,'candidatesTokenCount':30,'thoughtsTokenCount':7}}),model='gemini-3-flash-preview')
+        result=a.generate(replace(self.request,reasoning_effort='medium'),self.cancel)
+        self.assertEqual(json.loads(t.requests[-1].body)['generationConfig']['thinkingConfig'],{'thinkingLevel':'MEDIUM'})
+        self.assertEqual(result.tokens.output,37)
 
     def test_ollama_native_contract_and_no_cloud_model(self):
         def handler(r,c):

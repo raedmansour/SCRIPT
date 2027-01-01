@@ -61,7 +61,7 @@ class SubtitleEngine:
         # Exclude execution limits, pricing, credentials themselves and retry policy from content keys.
         provider_key=asdict(config);provider_key.pop('timeout_seconds',None)
         common={'prompt_version':PROMPT_VERSION,'arabic_sha256':arabic.sha256,'english_sha256':english.sha256,'provider':provider_key,'timing':job.options.timing,'glossary':job.options.glossary,'line_limit':job.options.line_limit,'context_cues':job.options.context_cues,'max_output_tokens':job.options.max_output_tokens,'timeline':asdict(alignment.timeline)}
-        key=fingerprint({**common,'pair_id':job.pair_id,'batch_size':job.options.batch_size,'suffix':job.options.suffix,'review':job.options.review,'batches':[fingerprint(asdict(b.request)) for b in work]})
+        key=fingerprint({**common,'pair_id':job.pair_id,'batch_size':job.options.batch_size,'suffix':job.options.suffix,'review':job.options.review,'batches':[fingerprint(b.request.cache_identity()) for b in work]})
         self.output.check_available(arabic,job.options.suffix,job.reprocess)
         self.jobs.claim(key,job.id,job.reprocess)
         receipt=None;requests=len(self.ledger.records(job.id));cached=0;completed=0;withheld=[];texts=dict(plan.preserved)
@@ -139,7 +139,7 @@ class SubtitleEngine:
         def execute(batch,request,phase,depth=0,parent=None,branch=None):
             nonlocal cached
             cancellation.check()
-            identity={**common,'phase':phase,'request':asdict(request),'targets':[t.cue.id for t in batch.targets],
+            identity={**common,'phase':phase,'request':request.cache_identity(),'targets':[t.cue.id for t in batch.targets],
                       'reprocessing_job':job.id if job.reprocess else None}
             # Retain the ordinary cache key exactly. Recovery children have a
             # deterministic, distinct namespace linked to their original parent.
@@ -168,7 +168,7 @@ class SubtitleEngine:
 
             if marker:
                 children=split_failed_batch(batch,plan,job.options)
-                partition=fingerprint([asdict(child.request) for child in children])
+                partition=fingerprint([child.request.cache_identity() for child in children])
                 if children and marker.get('partition')==partition:
                     return recover(children)
             try:
@@ -182,7 +182,7 @@ class SubtitleEngine:
                 # Persist a deterministic partition before requesting any
                 # children. A resumed job can reuse the validated child entries
                 # without paying for the failed parent again.
-                self.cache.put(marker_key,{'partition':fingerprint([asdict(child.request) for child in children])})
+                self.cache.put(marker_key,{'partition':fingerprint([child.request.cache_identity() for child in children])})
                 return recover(children)
 
         try:

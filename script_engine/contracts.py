@@ -8,7 +8,7 @@ import re
 from .alignment import PairEvidence
 from .accounting import BudgetLimits,Pricing
 from .errors import EngineError,ErrorCode
-from .providers import Selection,ProviderConfig
+from .providers import Selection,ProviderConfig,EFFORTS
 
 
 class TimingStrategy(StrEnum):
@@ -101,8 +101,14 @@ class EngineOptions:
     reading_speed: float = 20.
     review: bool = False
     retry: RetryPolicy = field(default_factory=RetryPolicy)
+    reasoning_effort: str | None = None
+    verified_efforts: tuple[str,...] = ()
 
     def __post_init__(self):
+        if self.reasoning_effort is not None and self.reasoning_effort not in EFFORTS:
+            raise EngineError(ErrorCode.CONFIGURATION,'Invalid reasoning effort.')
+        if any(level not in EFFORTS for level in self.verified_efforts):
+            raise EngineError(ErrorCode.CONFIGURATION,'Invalid model reasoning capabilities.')
         if not isinstance(self.timing,TimingStrategy) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,31}',self.suffix) or not 1<=self.batch_size<=50 or not 0<=self.context_cues<=10 or not 500<=self.max_input_estimate<=100_000 or not 100<=self.max_output_tokens<=32_000 or not 1<=self.max_requests<=5000 or not 20<=self.line_limit<=48 or not 0<self.reading_speed<=50 or len(self.glossary)>100 or any(len(k)>200 or len(v)>200 or not k.strip() or not v.strip() for k,v in self.glossary):
             raise EngineError(ErrorCode.CONFIGURATION,'Invalid engine limits, glossary, timing strategy, or output suffix.')
 

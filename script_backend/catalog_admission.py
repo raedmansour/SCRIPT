@@ -187,7 +187,7 @@ class CatalogAdmission:
                 return {**result,'eligible_pairs':len(files),'estimates':[],'provider':None,'estimated_cost':None}
             price=pricing(current_price(connection,active['provider_id'],active['model']))
             rows=[file_row(connection,id) for id in list(files)[:limit]]
-        options=EngineOptions(**{**execution_options(prefs),'timing':TimingStrategy(prefs['timing'])})
+            options=EngineOptions(**{**execution_options(prefs,connection,active),'timing':TimingStrategy(prefs['timing'])})
         estimates=[]
         for row in rows:
             try:

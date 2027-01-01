@@ -84,6 +84,7 @@ class ProviderView(Provider):
     connection_evidence: dict | None = None
     connection_error: str | None = None
     discovered_models: list[str] = Field(default_factory=list)
+    reasoning_levels: dict[str,list[str]] = Field(default_factory=dict)
 
 
 class Credential(StrictModel):
@@ -120,6 +121,8 @@ class EngineSettings(StrictModel):
     activate: bool=False
     clear_active: bool=False
     price: Price|None=None
+    reasoning_effort: Literal['default','low','medium','high'] | None = None
+    reasoning_model: str | None = Field(default=None,max_length=250)
 
 
 class BillingEvidence(StrictModel):
@@ -187,6 +190,8 @@ class OptionsView(StrictModel):
     max_requests: int
     batch_size: int = 8
     context_cues: int = 2
+    reasoning_effort: Literal['low','medium','high'] | None = None
+    verified_efforts: list[str] = Field(default_factory=list)
 
 
 class ReceiptView(StrictModel):

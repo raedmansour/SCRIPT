@@ -315,12 +315,16 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
                     fail('configuration')
                 draft=body.provider
                 service.save_provider_draft(body.provider_id,draft.model_dump(mode='json',exclude={'secret','verification'}),draft.secret.get_secret_value() if draft.secret is not None else None,draft.verification,connection=connection)
-            if body.price is not None or body.activate:
+            if body.price is not None or body.activate or body.reasoning_effort is not None:
                 if not body.provider_id:
                     fail('configuration')
                 selected=service.get_provider(connection,body.provider_id)
                 if not selected.model:
                     fail('configuration')
+                if body.reasoning_effort is not None:
+                    if body.reasoning_model is not None and body.reasoning_model != selected.model:
+                        fail('configuration')
+                    service.save_reasoning_effort(connection, selected, body.reasoning_effort)
                 if body.price is not None:
                     service.set_price(body.provider_id,selected.model,body.price.model_dump(mode='json'),connection=connection)
                 if body.activate:

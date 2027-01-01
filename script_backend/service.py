@@ -21,11 +21,13 @@ from script_engine.subtitles import read_srt
 from script_engine.alignment import analyze, PairEvidence
 from script_engine.pipeline import PROMPT_VERSION, prepare, batches, estimate_input, translation_dispatch_request
 from script_engine.accounting import Tokens
+from script_engine.providers import REASONING_LEVELS, reasoning_levels
 from .db import Database, decode, encode, now, setting, save_setting
 from .files import checked_path, file_hash, verify_pair, publication_unresolved
 from .ledger import DurableLedger, budget, pricing
 from .security import Vault, Sessions, validate_endpoint, guarded_transport
-from .automation_policy import execution_options, current_price, policy_valid
+from .automation_policy import (execution_options, current_price, policy_valid, saved_efforts,
+                                discovery_key, discovered_levels)
 
 
 def fail(code=ErrorCode.CONFIGURATION):
@@ -122,7 +124,24 @@ class Service:
 
     def settings(self):
         with self.db.transaction() as connection:
-            return {name: setting(connection, name) for name in ('preferences','budget','active','automatic')}
+            result = {name: setting(connection, name) for name in ('preferences','budget','active','automatic')}
+            result['reasoning_levels'] = REASONING_LEVELS
+            result['reasoning_efforts'] = saved_efforts(connection)
+            return result
+
+    def save_reasoning_effort(self, connection, provider, effort):
+        levels = reasoning_levels(provider.kind, provider.model, discovered_levels(connection, asdict(provider)))
+        if effort != 'default' and effort not in levels:
+            fail('unsupported_reasoning_effort')
+        saved = saved_efforts(connection)
+        models = saved.setdefault(provider.id, {})
+        if effort == 'default':
+            models.pop(provider.model, None)
+            if not models: saved.pop(provider.id)
+        else:
+            models[provider.model] = effort
+        connection.execute("INSERT INTO settings(name,value) VALUES ('reasoning_efforts',?) "
+                           "ON CONFLICT(name) DO UPDATE SET value=excluded.value", (encode(saved),))
 
     def preferences(self, data, *, connection=None):
         EngineOptions(timing=TimingStrategy(data['timing']), suffix=data['suffix'], review=False, max_requests=data['max_requests'],batch_size=data['batch_size'],context_cues=data['context_cues'])
@@ -177,7 +196,7 @@ class Service:
         if provider.metered and limits['job'] is None and limits['monthly'] is None and not acknowledge_unlimited:
             fail('unlimited_spending_acknowledgement')
         return {'enabled_at':now(),'provider_id':provider.id,'model':active['model'],'allow_paid':allow_paid,
-                'acknowledge_unlimited':acknowledge_unlimited,'budget':limits,'pricing':price,'options':execution_options(setting(connection,'preferences')),'snapshot':fingerprint(asdict(provider))}
+                'acknowledge_unlimited':acknowledge_unlimited,'budget':limits,'pricing':price,'options':execution_options(setting(connection,'preferences'),connection,active),'snapshot':fingerprint(asdict(provider))}
 
     def set_budget(self, data, *, connection=None):
         validated = budget(data)
@@ -197,21 +216,21 @@ class Service:
 
     @staticmethod
     def model_discovery_key(config):
-        return fingerprint([config.kind.value,config.endpoint,config.credential_ref,config.upstream,config.allow_insecure_http])
+        return discovery_key(asdict(config))
 
     def cached_models(self,connection,config):
         row=connection.execute('SELECT value FROM settings WHERE name=?',('provider-models:'+config.id,)).fetchone()
         data=decode(row[0]) if row else None
         return data['models'] if data and data['configuration']==self.model_discovery_key(config) else []
 
-    def save_discovered_models(self,connection,config,models):
-        data={'configuration':self.model_discovery_key(config),'models':list(models)}
+    def save_discovered_models(self,connection,config,models,levels):
+        data={'configuration':self.model_discovery_key(config),'models':list(models),'reasoning_levels':levels}
         connection.execute('INSERT INTO settings(name,value) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value',
                            ('provider-models:'+config.id,encode(data)))
 
-    def remember_model_draft(self,proof,models,expiry):
+    def remember_model_draft(self,proof,models,levels,expiry):
         with self.model_drafts_lock:
-            self.model_drafts[proof]=(expiry,list(models))
+            self.model_drafts[proof]=(expiry,list(models),levels)
             while len(self.model_drafts)>100:
                 self.model_drafts.popitem(last=False)
 
@@ -220,6 +239,7 @@ class Service:
         ref = data.pop('credential_ref')
         present = ref is not None and connection.execute('SELECT 1 FROM credentials WHERE id=?',(ref,)).fetchone() is not None
         result={**data, 'enabled':enabled, 'credential_present':present,'connection_status':'unverified','discovered_models':self.cached_models(connection,config)}
+        result['reasoning_levels']=discovered_levels(connection,asdict(config))
         check=connection.execute('SELECT * FROM provider_checks WHERE provider_id=?',(config.id,)).fetchone()
         if enabled and check and check['configuration']==fingerprint(asdict(config)):
             result.update(connection_status='unavailable' if check['error'] else 'tested',
@@ -239,13 +259,14 @@ class Service:
         try:
             evidence=asdict(adapter.test_connection(cancellation))
             models=evidence.pop('discovered_models',None)
+            levels=evidence.pop('reasoning_levels',{})
         except EngineError as exc:
             error=exc
         with self.db.transaction(True) as connection:
             current=self.get_provider(connection,id)
             if current==config:
                 if evidence and evidence.get('discovery_available'):
-                    self.save_discovered_models(connection,config,models)
+                    self.save_discovered_models(connection,config,models,levels)
                 connection.execute('INSERT INTO provider_checks VALUES(?,?,?,?,?) ON CONFLICT(provider_id) DO UPDATE SET configuration=excluded.configuration,checked_at=excluded.checked_at,evidence=excluded.evidence,error=excluded.error',
                                    (id,fingerprint(asdict(config)),now(),encode(evidence) if evidence else None,str(error.code) if error is not None else None))
         if error is not None:
@@ -278,6 +299,7 @@ class Service:
         adapter=ProviderRegistry([config],DraftCredentials(),self.transport_factory(config)).adapter(Selection(id))
         evidence=asdict(adapter.test_connection(cancellation))
         models=evidence.pop('discovered_models')
+        levels=evidence.pop('reasoning_levels')
         expiry=int(time.time())+300
         payload=base64.urlsafe_b64encode(encode(evidence).encode()).decode()
         proof=self.provider_proof(config,secret,revision,expiry,payload)
@@ -286,10 +308,10 @@ class Service:
                 with self.db.transaction(True) as connection:
                     current=self.get_provider(connection,id)
                     if self.model_discovery_key(current)==self.model_discovery_key(config):
-                        self.save_discovered_models(connection,current,models)
+                        self.save_discovered_models(connection,current,models,levels)
             if evidence['selected_model_listed'] is not False:
-                self.remember_model_draft(proof,models,expiry)
-        return {**evidence,'discovered_models':models,'verification':f'{expiry}.{payload}.{proof}' if evidence['selected_model_listed'] is not False else None}
+                self.remember_model_draft(proof,models,levels,expiry)
+        return {**evidence,'discovered_models':models,'reasoning_levels':levels,'verification':f'{expiry}.{payload}.{proof}' if evidence['selected_model_listed'] is not False else None}
 
     def save_provider_draft(self,id,values,secret,verification,*,connection=None):
         enabled=values['enabled']
@@ -315,7 +337,7 @@ class Service:
                 with self.model_drafts_lock:
                     discovered=self.model_drafts.get(signature)
                 if discovered and discovered[0]>=time.time():
-                    self.save_discovered_models(connection,config,discovered[1])
+                    self.save_discovered_models(connection,config,discovered[1],discovered[2])
                 connection.execute('INSERT INTO provider_checks VALUES (?,?,?,?,?) ON CONFLICT(provider_id) DO UPDATE SET configuration=excluded.configuration,checked_at=excluded.checked_at,evidence=excluded.evidence,error=NULL',(id,fingerprint(asdict(config)),now(),encode(evidence),None))
             active=setting(connection,'active')
             if active and active['provider_id']==id and (not enabled or active['model']!=config.model):
@@ -370,7 +392,8 @@ class Service:
         with self.db.transaction(True) as connection:
             current=self.get_provider(connection,id)
             if self.model_discovery_key(current)==self.model_discovery_key(adapter.config):
-                self.save_discovered_models(connection,current,[model.id for model in values])
+                self.save_discovered_models(connection,current,[model.id for model in values],
+                                            {model.id:model.reasoning_levels for model in values if model.reasoning_levels})
         return values
 
     def adapter(self, id):
@@ -475,6 +498,7 @@ class Service:
         if automatic and (reprocess or not policy_valid(connection)):
             fail(ErrorCode.UNAUTHORIZED)
         price = current_price(connection,provider.id,provider.model)
+        job_options = execution_options(prefs,connection,active)
         scope_data = {'kind':scope['kind'],'reference':scope_id,'pair_ids':decode(scope['pairs'])}
         result={'accepted':[],'skipped':[],'blocked':[]}
         for pair_id in scope_data['pair_ids']:
@@ -522,7 +546,7 @@ class Service:
                         fail(ErrorCode.DUPLICATE)
                 job_id = uuid4().hex
                 if partial:
-                    options=EngineOptions(**{**execution_options(prefs),'timing':TimingStrategy(prefs['timing'])})
+                    options=EngineOptions(**{**job_options,'timing':TimingStrategy(prefs['timing'])})
                     estimates=plan_estimates(Path(pair['arabic']),Path(pair['english']),options,acknowledge_unmatched)
                     if len(estimates)>options.max_requests:
                         fail(ErrorCode.REQUEST_LIMIT)
@@ -533,7 +557,7 @@ class Service:
                         ledger=self.ledger.load(connection,'WHERE timestamp>=?',(now()[:7],))
                         ledger.reserve(job_id,provider.id,provider.model,Tokens(sum(b.input for b in estimates),sum(b.output for b in estimates)),pricing(price),limits,metered=True)
                 recovery=setting(connection,'automation')
-                snapshot = {'provider':asdict(provider),'pair':pair,'scope':scope_data,'options':execution_options(prefs),'budget':current_budget,'pricing':price,'reprocess':reprocess,'prompt_version':PROMPT_VERSION,'direct':direct,
+                snapshot = {'provider':asdict(provider),'pair':pair,'scope':scope_data,'options':job_options,'budget':current_budget,'pricing':price,'reprocess':reprocess,'prompt_version':PROMPT_VERSION,'direct':direct,
                             'recovery':{key:recovery[key] for key in ('retry_minutes','max_retries')}}
                 auth = {'actor':actor,'authorized_at':now(),'mode':'automatic' if automatic else 'manual','trigger':'new-eligible' if automatic else 'manual','approved':True,'allow_paid':allow_paid or direct,
                         'allow_reprocess':reprocess,'acknowledge_unmatched':acknowledge_unmatched,'allow_uncertain_retries':False,'provider_id':provider.id,'model':provider.model}
@@ -572,7 +596,7 @@ class Service:
             row = connection.execute('SELECT value FROM pricing WHERE provider_id=? AND model=?',(active['provider_id'],active['model'])).fetchone()
             price = pricing(decode(row[0])) if row else None
             pairs = [(id,decode(connection.execute('SELECT data FROM pairs WHERE id=?',(id,)).fetchone()[0])) for id in pair_ids[offset:offset+limit]]
-        options = EngineOptions(suffix=prefs['suffix'], timing=TimingStrategy(prefs['timing']), review=False, max_requests=prefs['max_requests'],batch_size=prefs['batch_size'],context_cues=prefs['context_cues'])
+            options = EngineOptions(**{**execution_options(prefs,connection,active),'timing':TimingStrategy(prefs['timing'])})
         result = []
         for id,pair in pairs:
             a,e,_ = verify_pair(self.config,pair)

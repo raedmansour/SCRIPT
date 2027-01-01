@@ -27,6 +27,15 @@ Run the backup suite separately with an empty temporary backup directory. The br
 
 Keep the frontend package, lockfile, backend version, Docker label and local Compose image tag in sync for a release. The [publication workflow](.github/workflows/publish-docker.yml) checks the version on release tags and publishes both the versioned tag and `latest`. A push to main alone does not publish an image.
 
+## SCRIPT v1.1.1
+
+- The Translation Engine now shows a localized Reasoning Effort control below the model selector for supported models. Save Changes remembers the selection per provider and model.
+- OpenAI GPT-6.2 Sol supports Low, Medium and High. DeepSeek Flash and V4 Pro offer Low and High. Gemini, OpenRouter and Ollama use the supported levels for the selected model.
+- Default preserves existing requests, including disabled thinking on DeepSeek. Explicit effort uses the provider API. Existing jobs retain their original configuration and new jobs isolate cached translations by effort.
+- Usage shows reasoning tokens when reported. The spending guard reserves the full completion allowance and counts reasoning included in output tokens only once.
+
+The cinematic translation prompt, subtitle validation and processing stages remain unchanged. See the [installation and update instructions](https://github.com/raedmansour/SCRIPT/blob/v1.1.1/README.md).
+
 ## SCRIPT v1.1.0
 
 - Subtitle Details now distinguishes external, uploaded and embedded subtitles. Choose an embedded text track for local SRT extraction or upload a missing sidecar. Manual selections persist across restarts.

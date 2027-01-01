@@ -1,5 +1,5 @@
 import {api,get,segment,ApiError} from './api';
-import type { Work,Item,Scope,Preview,Admission,Job,Settings,Automation,Status,Provider,Integration,Usage,Price,Activity,Budget,Preferences,Monitoring } from '../types/backend';
+import type { ReasoningLevels, Work,Item,Scope,Preview,Admission,Job,Settings,Automation,Status,Provider,Integration,Usage,Price,Activity,Budget,Preferences,Monitoring } from '../types/backend';
 export const backend={
  version:()=>get<{version:string;update_available:boolean}>('/version'),
  settings:()=>get<Settings>('/settings'),
@@ -40,7 +40,7 @@ export const backend={
  saveProvider:(id:string,body:object)=>api<Provider>(`/providers/${segment(id)}`,'PUT',body),
  credential:(id:string,secret:string|null)=>api(`/providers/${segment(id)}/credential`,secret===null?'DELETE':'PUT',secret===null?undefined:{secret}),
  models:(id:string)=>api<{items:{id:string}[];total:number}>(`/providers/${segment(id)}/models?limit=100`,'POST'),
- testProvider:(id:string,body:object)=>api<{verification:string|null;selected_model_listed:boolean|null;authentication_verified:boolean|null;discovery_available:boolean;discovered_models:string[]}>(`/providers/${segment(id)}/connection-test`,'POST',body),
+ testProvider:(id:string,body:object)=>api<{verification:string|null;selected_model_listed:boolean|null;authentication_verified:boolean|null;discovery_available:boolean;discovered_models:string[];reasoning_levels?:ReasoningLevels}>(`/providers/${segment(id)}/connection-test`,'POST',body),
  active:(provider_id:string,model:string)=>api('/selection','PUT',{provider_id,model}),
  deselect:()=>api('/selection','DELETE'),
  integrations:()=>get<Integration[]>('/integrations'),

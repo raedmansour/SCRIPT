@@ -1,12 +1,42 @@
 """Shared automation authorization checks at admission, claim and dispatch."""
 from .db import setting, decode
 from script_engine.storage import fingerprint
+from script_engine.providers import reasoning_levels
+from script_engine.errors import EngineError, ErrorCode
 
 OPTION_KEYS=('suffix','timing','max_requests','batch_size','context_cues')
 
 
-def execution_options(prefs):
-    return {key:prefs[key] for key in OPTION_KEYS} | {'review':False}
+def saved_efforts(connection):
+    row = connection.execute("SELECT value FROM settings WHERE name='reasoning_efforts'").fetchone()
+    return decode(row[0]) if row else {}
+
+
+def execution_options(prefs, connection, active):
+    options = {key:prefs[key] for key in OPTION_KEYS} | {'review':False}
+    if not active:
+        return options
+    provider_id, model = active['provider_id'], active['model']
+    effort = saved_efforts(connection).get(provider_id, {}).get(model)
+    if effort:
+        config = decode(connection.execute('SELECT config FROM providers WHERE id=?',(provider_id,)).fetchone()[0])
+        levels = reasoning_levels(config['kind'], model, discovered_levels(connection, config))
+        if effort not in levels:
+            raise EngineError(ErrorCode.CONFIGURATION, 'The selected reasoning effort is unavailable for this model.')
+        options['reasoning_effort'] = effort
+        if config['kind'] in ('ollama', 'openrouter'):
+            options['verified_efforts'] = list(levels)
+    return options
+
+
+def discovery_key(config):
+    return fingerprint([config['kind'],config['endpoint'],config.get('credential_ref'),config.get('upstream'),config['allow_insecure_http']])
+
+
+def discovered_levels(connection, config):
+    row = connection.execute('SELECT value FROM settings WHERE name=?',('provider-models:'+config['id'],)).fetchone()
+    data = decode(row[0]) if row else {}
+    return data.get('reasoning_levels', {}) if data.get('configuration') == discovery_key(config) else {}
 
 
 def current_price(connection, provider_id, model):
@@ -30,7 +60,11 @@ def policy_valid(connection, authorization=None):
         return False
     if policy.get('snapshot')!=fingerprint(config):
         return False
-    if policy.get('budget')!=setting(connection,'budget') or policy.get('options')!=execution_options(prefs):
+    try:
+        options=execution_options(prefs,connection,active)
+    except EngineError:
+        return False
+    if policy.get('budget')!=setting(connection,'budget') or policy.get('options')!=options:
         return False
     if 'pricing' not in policy or policy['pricing']!=current_price(connection,active['provider_id'],active['model']):
         return False

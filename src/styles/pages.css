@@ -938,6 +938,18 @@ html[dir=rtl] .live-detail-hero{background-image:linear-gradient(270deg,var(--ca
 .select-menu{max-width:min(90vw,520px)}
 .model-selector .select-trigger{width:100%;min-width:0}
 .model-selector .select-trigger>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.model-settings { display:grid; gap:14px; min-width:0; }
+.reasoning-control > span { font-size:14px; font-weight:500; }
+.reasoning-control .segmented { width:100%; }
+.reasoning-control .segmented label { position:relative; flex:1; min-width:0; cursor:pointer; }
+.reasoning-control input { position:absolute; opacity:0; width:1px; height:1px; }
+.reasoning-control label span {
+  display:grid; place-items:center; min-height:34px; padding:4px 2px;
+  color:var(--muted); border:1px solid transparent; border-radius:6px; font-size:13px;
+}
+.reasoning-control label:hover span { color:var(--text); }
+.reasoning-control input:checked + span { background:var(--accent-soft); color:#c0d1ff; border-color:#31476a; }
+.reasoning-control input:focus-visible + span { box-shadow:var(--focus); }
 .mapping-config{display:grid;gap:12px;border-top:1px solid var(--border);padding-top:14px}
 .mapping-config h3{font-size:15px}
 .mapping-config .mapping-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;align-items:end}

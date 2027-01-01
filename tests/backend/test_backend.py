@@ -662,6 +662,51 @@ class BackendTests(TestCase):
         self.assertEqual(self.service.ledger.summary(job).requests,1)
         self.assertEqual(len(list(self.project.out.glob('*.srt'))),0)
 
+    def test_reasoning_effort_persistence_and_job_snapshots(self):
+        self.provider()
+        self.service.select('fixture','gpt-6.2-sol')
+        self.pair()
+        before=self.service.admit('scope',actor='owner',approved=True,allow_paid=True)[0]
+        self.manager.close()
+        with TestClient(create_app(self.config,transport_factory=lambda _:self.transport,background=False)) as client:
+            base='/api/v1'
+            token=client.post(base+'/auth/session',json={'owner_token':self.config.owner_token}).json()['token']
+            headers={'Authorization':'Bearer '+token}
+            settings=client.get(base+'/settings',headers=headers).json()
+            self.assertEqual(settings['reasoning_levels']['openai']['gpt-6.2-sol'],['low','medium','high'])
+            self.assertEqual(settings['reasoning_levels']['deepseek']['deepseek-flash'],['low','high'])
+            self.assertEqual(settings['reasoning_efforts'],{})
+            body={k:settings['preferences'][k] for k in ('timing','batch_size','max_requests','context_cues')}
+            body.update(budget=settings['budget'],provider_id='fixture',reasoning_model='gpt-6.2-sol',reasoning_effort='high')
+            saved=client.put(base+'/settings/engine',headers=headers,json=body)
+            self.assertEqual(saved.status_code,200,saved.text)
+            self.assertEqual(saved.json()['reasoning_efforts'],{'fixture':{'gpt-6.2-sol':'high'}})
+            self.assertFalse(self.transport.requests)
+            invalid={**body,'reasoning_model':'other','budget':{'monthly':'1'}}
+            self.assertEqual(client.put(base+'/settings/engine',headers=headers,json=invalid).status_code,400)
+            self.assertEqual(client.get(base+'/settings',headers=headers).json()['budget'],settings['budget'])
+        self.service=Service(self.config,transport_factory=lambda _:self.transport)
+        self.restart()
+        self.assertEqual(self.service.settings()['reasoning_efforts']['fixture']['gpt-6.2-sol'],'high')
+        self.service.select('fixture','gpt-4o')
+        self.service.put_provider('ds',{'kind':'deepseek','model':'deepseek-flash','enabled':True})
+        self.service.credential('ds',self.secret)
+        self.service.select('ds','deepseek-flash')
+        with self.service.db.transaction(True) as c:
+            self.service.save_reasoning_effort(c,self.service.get_provider(c,'ds'),'low')
+            with self.assertRaises(EngineError):
+                self.service.save_reasoning_effort(c,self.service.get_provider(c,'ds'),'medium')
+        self.service.select('fixture','gpt-6.2-sol')
+        self.assertEqual(self.process(before)['state'],'completed')
+        self.assertNotIn('reasoning_effort',json.loads(self.transport.requests[-1].body))
+        after=self.service.admit('scope',actor='owner',approved=True,allow_paid=True,reprocess=True)[0]
+        with self.service.db.transaction(True) as c:
+            self.service.save_reasoning_effort(c,self.service.get_provider(c,'fixture'),'default')
+        self.assertEqual(self.process(after)['state'],'completed')
+        self.assertEqual(json.loads(self.transport.requests[-1].body)['reasoning_effort'],'high')
+        self.assertEqual(self.service.ledger.summary(after).provider_tokens.reasoning,3)
+        self.assertEqual(self.service.settings()['reasoning_efforts'],{'ds':{'deepseek-flash':'low'}})
+
     def test_unified_settings_transaction(self):
         self.manager.close()
         self.transport.handler=lambda req,cancel:response({'data':[{'id':'fixture-model'}]})

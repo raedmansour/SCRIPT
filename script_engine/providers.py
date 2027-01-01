@@ -1,9 +1,9 @@
-"""Configuration, discovery, and provider adapters. No model IDs or prices are bundled."""
+"""Provider configuration, model capabilities, discovery and request adapters."""
 from __future__ import annotations
 import json
 import os
 import re
-from dataclasses import dataclass,field,replace
+from dataclasses import asdict,dataclass,field,replace
 from decimal import Decimal,InvalidOperation
 from datetime import datetime,timezone
 from email.utils import parsedate_to_datetime
@@ -23,6 +23,48 @@ class ProviderKind(StrEnum):
     OPENROUTER='openrouter'
     CUSTOM='openai-compatible'
     OLLAMA='ollama'
+
+
+EFFORTS = ('low', 'medium', 'high')
+LOW_HIGH = ('low', 'high')
+# Only expose named levels with distinct meanings on the adapter's API.
+# OpenRouter and Ollama supply their own per-model capabilities at discovery.
+REASONING_LEVELS = {
+    ProviderKind.OPENAI: dict.fromkeys((
+        'gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-sol',
+        'gpt-6.1-terra', 'gpt-6-sol', 'gpt-6-astra', 'gpt-6-luna',
+        'gpt-5.6', 'gpt-5.6-sol', 'gpt-5.6-luna', 'gpt-5.6-terra',
+        'gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.4-nano',
+        'gpt-5.2', 'gpt-5.1', 'gpt-5', 'gpt-5-mini', 'gpt-5-nano',
+        'o3', 'o3-mini', 'o4-mini', 'o1',
+    ), EFFORTS),
+    ProviderKind.DEEPSEEK: dict.fromkeys((
+        'deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-pro',
+    ), LOW_HIGH),
+    ProviderKind.GEMINI: {
+        **dict.fromkeys((
+            'gemini-4-carbon', 'gemini-4-neon', 'gemini-helium', 'gemini-4-hydrogen',
+            'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite',
+            'gemini-3.1-pro-preview', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview',
+        ), EFFORTS),
+        'gemini-3-pro-preview': LOW_HIGH,
+    },
+}
+
+
+def reasoning_levels(kind, model, discovered=None):
+    if not model:
+        return ()
+    if kind == ProviderKind.GEMINI:
+        model = model.removeprefix('models/')
+    if kind == ProviderKind.OPENAI:
+        model = re.sub(r'-\d{4}-\d{2}-\d{2}$', '', model)
+    if kind in (ProviderKind.OPENROUTER, ProviderKind.OLLAMA):
+        discovered = discovered or {}
+        if kind == ProviderKind.OLLAMA and ':' not in model and model not in discovered:
+            model += ':latest'
+        return tuple(discovered.get(model, ()))
+    return REASONING_LEVELS.get(kind, {}).get(model, ())
 
 
 _BASES={ProviderKind.OPENAI:'https://api.openai.com/v1',ProviderKind.DEEPSEEK:'https://api.deepseek.com',ProviderKind.GEMINI:'https://generativelanguage.googleapis.com/v1beta',ProviderKind.OPENROUTER:'https://openrouter.ai/api/v1',ProviderKind.OLLAMA:'http://127.0.0.1:11434/api'}
@@ -81,6 +123,7 @@ class Selection:
 @dataclass(frozen=True)
 class ModelInfo:
     id: str
+    reasoning_levels: tuple[str,...] = ()
 
 
 @dataclass(frozen=True)
@@ -90,6 +133,7 @@ class ConnectionCheck:
     selected_model_listed: bool | None
     authentication_verified: bool | None
     discovered_models: tuple[str,...] = ()
+    reasoning_levels: dict[str,tuple[str,...]] = field(default_factory=dict)
 
 
 class Credentials(Protocol):
@@ -107,6 +151,15 @@ class GenerationRequest:
     system: str = field(repr=False)
     user: str = field(repr=False)
     max_output_tokens: int = 1200
+    reasoning_effort: str | None = None
+    verified_efforts: tuple[str,...] = ()
+
+    def cache_identity(self):
+        identity = asdict(self)
+        identity.pop('verified_efforts')
+        if self.reasoning_effort is None:
+            identity.pop('reasoning_effort')
+        return identity
 
 
 @dataclass(frozen=True)
@@ -210,7 +263,22 @@ class BaseAdapter:
         body=self._json('GET','/models',cancellation)
         data=body.get('data')
         if not isinstance(data,list):raise EngineError(ErrorCode.INVALID_RESPONSE,'Invalid provider model listing.')
-        return tuple(ModelInfo(i) for i in dict.fromkeys(x.get('id') for x in data if isinstance(x,dict) and valid_model(x.get('id'))))
+        models = {}
+        for item in data:
+            if not isinstance(item,dict) or not valid_model(item.get('id')):
+                continue
+            name = item['id']
+            levels = ()
+            if self.config.kind == ProviderKind.OPENROUTER:
+                reasoning = item.get('reasoning')
+                if isinstance(reasoning,dict) and 'supported_efforts' in reasoning:
+                    supported = reasoning['supported_efforts']
+                    if supported is None:
+                        levels = EFFORTS
+                    elif isinstance(supported,list):
+                        levels = tuple(level for level in EFFORTS if level in supported)
+            models[name] = ModelInfo(name,levels)
+        return tuple(models.values())
 
     def test_connection(self,cancellation):
         try:models=self.models(cancellation)
@@ -219,7 +287,21 @@ class BaseAdapter:
             raise
         selected=self.config.model
         if selected and self.config.kind==ProviderKind.GEMINI:selected=selected.removeprefix('models/')
-        return ConnectionCheck(True,True,None if selected is None else any(m.id==selected for m in models),True if self.config.kind not in (ProviderKind.CUSTOM,ProviderKind.OLLAMA) else None,tuple(m.id for m in models[:100]))
+        if selected and self.config.kind==ProviderKind.OLLAMA and ':' not in selected and any(m.id==selected+':latest' for m in models):
+            selected += ':latest'
+        levels = {m.id:m.reasoning_levels for m in models if m.reasoning_levels}
+        return ConnectionCheck(True,True,None if selected is None else any(m.id==selected for m in models),True if self.config.kind not in (ProviderKind.CUSTOM,ProviderKind.OLLAMA) else None,tuple(m.id for m in models[:100]),levels)
+
+    def _effort(self, request):
+        effort = request.reasoning_effort
+        if effort is None:
+            return None
+        kind = self.config.kind
+        # Dynamic capabilities are pinned to the job at admission.
+        allowed = request.verified_efforts if kind in (ProviderKind.OPENROUTER, ProviderKind.OLLAMA) else reasoning_levels(kind, self.config.model)
+        if effort not in EFFORTS or effort not in allowed:
+            raise EngineError(ErrorCode.CONFIGURATION, 'Unsupported reasoning effort for this model.')
+        return effort
 
     def _model(self):
         model=self.config.model
@@ -259,8 +341,13 @@ class ChatAdapter(BaseAdapter):
         payload['max_tokens' if kind==ProviderKind.DEEPSEEK or self.config.legacy_max_tokens else 'max_completion_tokens']=request.max_output_tokens
         if self.config.json_mode:payload['response_format']={'type':'json_object'}
         if kind==ProviderKind.OPENAI:payload['store']=False
-        if kind==ProviderKind.DEEPSEEK:payload['thinking']={'type':'disabled'}
+        effort = self._effort(request)
+        if kind==ProviderKind.DEEPSEEK:
+            payload['thinking']={'type':'enabled' if effort else 'disabled'}
+        if effort and kind in (ProviderKind.OPENAI, ProviderKind.DEEPSEEK):
+            payload['reasoning_effort'] = effort
         if kind==ProviderKind.OPENROUTER:
+            if effort:payload['reasoning']={'effort':effort}
             payload['provider']={'allow_fallbacks':False,'require_parameters':True}
             if self.config.upstream:payload['provider']['only']=[self.config.upstream]
         body=self._json('POST','/chat/completions',cancellation,payload)
@@ -308,6 +395,8 @@ class GeminiAdapter(BaseAdapter):
         model=self._model().removeprefix('models/')
         if '/' in model or not model:raise EngineError(ErrorCode.CONFIGURATION,'Invalid Gemini model identifier.')
         config={'maxOutputTokens':request.max_output_tokens}
+        effort = self._effort(request)
+        if effort:config['thinkingConfig']={'thinkingLevel':effort.upper()}
         if self.config.json_mode:config['responseMimeType']='application/json'
         body=self._json('POST','/models/'+quote(model,safe='')+':generateContent',cancellation,{'systemInstruction':{'parts':[{'text':request.system}]},'contents':[{'role':'user','parts':[{'text':request.user}]}],'generationConfig':config})
         usage=body.get('usageMetadata',{});tokens=None
@@ -331,10 +420,25 @@ class OllamaAdapter(BaseAdapter):
     def models(self,cancellation):
         body=self._json('GET','/tags',cancellation);models=body.get('models')
         if not isinstance(models,list):raise EngineError(ErrorCode.INVALID_RESPONSE,'Invalid Ollama model listing.')
-        return tuple(ModelInfo(x['name']) for x in models if isinstance(x,dict) and valid_model(x.get('name')) and ':cloud' not in x['name'].lower() and not x['name'].lower().endswith('-cloud'))
+        entries = tuple(ModelInfo(x['name']) for x in models if isinstance(x,dict) and valid_model(x.get('name')) and ':cloud' not in x['name'].lower() and not x['name'].lower().endswith('-cloud'))
+        selected = self.config.model
+        if not selected or not any(m.id in (selected,selected+':latest') for m in entries):
+            return entries
+        try:
+            info = self._json('POST','/show',cancellation,{'model':selected})
+        except EngineError as exc:
+            if exc.code == ErrorCode.CANCELLED:raise
+            return entries
+        thinking = info.get('thinking')
+        values = thinking.get('values') if isinstance(thinking,dict) else None
+        if not isinstance(values,list):return entries
+        levels = tuple(level for level in EFFORTS if level in values)
+        return tuple(replace(m,reasoning_levels=levels) if m.id in (selected,selected+':latest') else m for m in entries)
 
     def generate(self,request,cancellation):
         payload={'model':self._model(),'messages':[{'role':'system','content':request.system},{'role':'user','content':request.user}],'stream':False,'options':{'num_predict':request.max_output_tokens}}
+        effort = self._effort(request)
+        if effort:payload['think']=effort
         if self.config.json_mode:payload['format']='json'
         body=self._json('POST','/chat',cancellation,payload)
         tokens=Tokens(_integer(body.get('prompt_eval_count')),_integer(body.get('eval_count')))

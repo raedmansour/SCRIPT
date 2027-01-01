@@ -400,6 +400,26 @@ class PipelineTests(unittest.TestCase):
             recovered,t2=p.engine(cache=FileBatchCache(p.cache));result=recovered.process(job);self.assertEqual(result.cached_batches,1);self.assertEqual(len(t2.requests),2)
             variant_dir=p.root/'variant';variant_dir.mkdir();other,t3=p.engine(cache=cache);other.output=OutputDirectory(variant_dir);variant=replace(p.job('variant',options=replace(options,glossary=(('term','مصطلح'),))),selection=Selection('fixture','fixture-model'));res=other.process(variant);self.assertEqual(res.cached_batches,0);self.assertEqual(len(t3.requests),3)
 
+    def test_reasoning_effort_separates_caches_and_preserves_legacy_identity(self):
+        from script_engine.providers import GenerationRequest
+        request=GenerationRequest('instructions','dialogue',1600)
+        self.assertEqual(request.cache_identity(),{'system':'instructions','user':'dialogue','max_output_tokens':1600})
+        with FixtureProject() as p:
+            cache=FileBatchCache(p.cache)
+            for i,effort in enumerate((None,'low','high',None,'low')):
+                options=EngineOptions(timing=TimingStrategy.ARABIC,reasoning_effort=effort)
+                job=p.job(str(i),model='gpt-6.2-sol',options=options)
+                engine,transport=p.engine(cache=cache)
+                folder=p.root/str(i)
+                folder.mkdir()
+                engine.output=OutputDirectory(folder)
+                result=engine.process(job)
+                self.assertEqual(result.cached_batches,int(i>=3))
+                self.assertEqual(len(transport.requests),int(i<3))
+                if transport.requests:
+                    self.assertEqual(json.loads(transport.requests[0].body).get('reasoning_effort'),effort)
+            self.assertEqual(len(list(p.cache.glob('*.json'))),3)
+
     def test_prompt_version_isolates_cached_batches_without_reprocessing(self):
         with FixtureProject() as p:
             cache=FileBatchCache(p.cache)
@@ -451,6 +471,20 @@ class PipelineTests(unittest.TestCase):
             engine,t=p.engine();job=p.job(budget=BudgetLimits(job=Decimal('1')));assert_error(self,ErrorCode.BUDGET,lambda:engine.process(job));self.assertFalse(t.requests)
             pricing=Pricing('fixture','fixture-model','USD','Synthetic test pricing',date(2026,1,1),Decimal('1'),Decimal('2'),Decimal('.5'),Decimal('1'))
             result=engine.process(replace(job,pricing=pricing));self.assertEqual(result.usage.requests,3);self.assertEqual(result.usage.unknown_calculated_requests,0);self.assertEqual(result.usage.known_calculated_cost.amount,Decimal('.00045'));self.assertIsNone(result.usage.actual_billing)
+
+    def test_reasoning_budget_reserves_full_completion_and_counts_reasoning_once(self):
+        with FixtureProject() as p:
+            price=Pricing('fixture','gpt-6.2-sol','USD','Synthetic pricing',date(2026,1,1),Decimal('1'),Decimal('2'),Decimal('.5'),Decimal('1'))
+            options=EngineOptions(reasoning_effort='high',batch_size=6)
+            engine,transport=p.engine()
+            job=p.job(model='gpt-6.2-sol',options=options,pricing=price,budget=BudgetLimits(monthly=Decimal('.003')))
+            assert_error(self,ErrorCode.BUDGET,lambda:engine.process(job))
+            self.assertFalse(transport.requests)
+            result=engine.process(replace(job,budget=BudgetLimits(monthly=Decimal('.05'))))
+            self.assertEqual(result.usage.estimated_tokens.output,options.max_output_tokens)
+            self.assertEqual(result.usage.provider_tokens.reasoning,3)
+            self.assertEqual(result.usage.known_calculated_cost.amount,Decimal('.00015'))
+            self.assertEqual(json.loads(transport.requests[0].body)['reasoning_effort'],'high')
 
 
 if __name__=='__main__':unittest.main()

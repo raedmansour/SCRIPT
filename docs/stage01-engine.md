@@ -28,12 +28,12 @@ For a completely offline execution example, run `python -X utf8 -m unittest disc
 
 ## Provider contracts
 
-All supported providers and individual models are selected at runtime. There are no bundled model IDs, live credentials or current prices. A provided credential reference resolves server-side only, via the `Credentials` protocol (the included environment resolver is a simple development implementation). The backend implements secure storage and redacts secret-bearing objects, transport payloads, private dialogue and paths from external logs. No credential appears in the frontend bundle or cache content.
+All providers and models are selected at runtime. The capability table in `script_engine/providers.py` lists the supported named levels for OpenAI, DeepSeek and Gemini. OpenRouter and Ollama supply capability metadata during discovery. No credentials or prices are bundled. A provided credential reference resolves server-side only, via the `Credentials` protocol (the included environment resolver is a simple development implementation). The backend implements secure storage and redacts secret-bearing objects, transport payloads, private dialogue and paths from external logs. No credential appears in the frontend bundle or cache content.
 
 | Adapter | Generation | Discovery / check | Model and usage details |
 | --- | --- | --- | --- |
 | OpenAI | `POST /v1/chat/completions`, `max_completion_tokens`, optional JSON response format, `store=false` | `GET /v1/models` | Prompt, completion, cached and reasoning details when returned. Selected model or its dated snapshot. |
-| DeepSeek | `POST /chat/completions`, `max_tokens`, optional JSON format, thinking disabled | `GET /models` | Prompt/completion and cache-hit counts, reasoning if reported. |
+| DeepSeek | `POST /chat/completions`, `max_tokens`, optional JSON format, thinking disabled by default | `GET /models` | Prompt/completion and cache-hit counts, reasoning if reported. |
 | Google Gemini | Native `POST /v1beta/models/{model}:generateContent`, `systemInstruction`, JSON MIME option, `maxOutputTokens`; API key header | Paginated `GET /v1beta/models`, filter for `generateContent` | Usage metadata including cached content and thoughts. Reported version is captured when available. |
 | OpenRouter | `POST /api/v1/chat/completions`, explicit model, optional JSON format, upstream routing constraints | `GET /api/v1/key` plus `/models` | Token details, reported USD request cost and upstream when available. Automatic model routing prohibited. Upstream fallback disabled, optional upstream pin. |
 | Custom compatible | Configured base URL `/chat/completions`, optional JSON mode and legacy `max_tokens` | `/models` when supported; manual selection if unavailable | OpenAI-style usage where supplied. A listing failure of 404/405/501 indicates discovery unavailable, with authentication/selected model unverified. |
