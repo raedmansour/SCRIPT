@@ -58,7 +58,7 @@ Replace the example with the actual trusted endpoint and use it in Engine. For a
 - A readable and writable host media directory for media and SRT sidecars. An empty directory is sufficient for first-run setup.
 - Local persistent storage for the database, encrypted vault and backups.
 
-The public [container image](https://github.com/raedmansour/SCRIPT/pkgs/container/script) is available at `ghcr.io/raedmansour/script:latest` and `ghcr.io/raedmansour/script:1.1.2`. Both can be pulled anonymously. The registry and source-build installations have been verified on Docker Desktop for Windows using Linux x86-64 containers. Other Docker host environments and architectures have not been independently verified. Python and Node.js are included in the source Docker build stages; neither is required on the host.
+The public [container image](https://github.com/raedmansour/SCRIPT/pkgs/container/script) is available at `ghcr.io/raedmansour/script:latest` and `ghcr.io/raedmansour/script:1.2.0`. Both can be pulled anonymously. The registry and source-build installations have been verified on Docker Desktop for Windows using Linux x86-64 containers. Other Docker host environments and architectures have not been independently verified. Python and Node.js are included in the source Docker build stages; neither is required on the host.
 
 Clone the public repository:
 
@@ -127,11 +127,11 @@ docker compose -p script -f compose.yaml -f compose.registry.yaml up -d --no-bui
 docker compose -p script -f compose.yaml -f compose.registry.yaml ps
 ```
 
-The override uses `latest` by default. To remain on a specific release, change its image tag to `1.1.2`.
+The override uses `latest` by default. To remain on a specific release, change its image tag to `1.2.0`.
 
 ### Alternative: build from source
 
-To build the local `script:1.1.2` image instead, use the base Compose configuration:
+To build the local `script:1.2.0` image instead, use the base Compose configuration:
 
 ```sh
 docker compose -p script up -d --build --wait

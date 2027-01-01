@@ -44,14 +44,14 @@ class ContextualQualityTests(unittest.TestCase):
         self.assertIn('14',plan.preserved)
         batch=next(b for b in work if any(t.cue.id=='3' for t in b.targets))
         p=json.loads(batch.request.user)
-        self.assertIn('2',{r['id'] for r in p['bilingual_context_only']['english']})
-        self.assertIn('2',{r['id'] for r in p['bilingual_context_only']['arabic']})
-        self.assertNotIn('3',{r['id'] for r in p['bilingual_context_only']['arabic']})
+        self.assertIn('2',{r[0] for r in p['bilingual_context_only']['english']})
+        self.assertIn('2',{r[0] for r in p['bilingual_context_only']['arabic']})
+        self.assertNotIn('3',{r[0] for r in p['bilingual_context_only']['arabic']})
         self.assertIn('third-party insult',batch.request.system)
         self.assertIn('gender, number, tense',batch.request.system)
         self.assertIn('specialist terms and cultural references',batch.request.system)
         self.assertIn('irony, sarcasm',batch.request.system)
-        self.assertTrue(any('blood test' in b.request.user and 'recurring_reference_context_only' in b.request.user for b in work))
+        self.assertTrue(any('blood test' in b.request.user and 'rec' in json.loads(b.request.user) for b in work))
         self.assertTrue(all(estimate_input(b.request)<=opts.max_input_estimate for b in work))
         # Context IDs remain forbidden output, regardless of the mock's interpretation.
         with self.assertRaises(EngineError):
@@ -154,7 +154,7 @@ class ContextualQualityTests(unittest.TestCase):
             if cue_id in ('1','7'):
                 context=json.loads(request.user)['bilingual_context_only']
                 for track in ('arabic','english'):
-                    self.assertIn(str(int(cue_id)+1),[row['id'] for row in context[track]])
+                    self.assertIn(str(int(cue_id)+1),[row[0] for row in context[track]])
             choice=('translate',edit) if edit else ('keep','')
             texts.update(validate_response(response(batch,{cue_id:choice}),batch,opts).texts)
         final,_=reconstruct(plan,texts,opts)
@@ -250,8 +250,8 @@ class ContextualQualityTests(unittest.TestCase):
         a,e,opts,plan,work=self.pair([(1,1000,5000,'لقد وصلت.','I arrived.'),(2,5100,9000,'انتظرني.','Wait for me.')],2)
         batch=work[0]
         dispatch=translation_dispatch_request(batch.request)
-        self.assertIn('"decision":"keep","text":""',dispatch.system)
-        self.assertIn('translate requires nonempty Arabic text',dispatch.system)
+        self.assertIn('["id","k"]',dispatch.system)
+        self.assertIn('translate with nonempty Arabic',dispatch.system)
         self.assertEqual(dispatch.user,batch.request.user)
         self.assertLessEqual(estimate_input(dispatch),estimate_input(batch.request))
         ordinary=validate_response(response(batch,{'1':('translate','لقد حضرت.')}),batch,opts)
@@ -309,8 +309,8 @@ class ContextualQualityTests(unittest.TestCase):
                 a,e,opts,plan,work=self.pair(rows,1)
                 batch=work[1]
                 payload=json.loads(batch.request.user)
-                self.assertEqual(payload['target_cues'][0]['english_reference'],source)
-                self.assertEqual([r['dialogue'] for r in payload['bilingual_context_only']['english']],[preceding,following])
+                self.assertEqual(payload['target_cues'][0][3],source)
+                self.assertEqual([r[2] for r in payload['bilingual_context_only']['english']],[preceding,following])
                 first=validate_response(response(batch,{'2':('translate',proposal)}),batch,opts)
                 selected=review_batch(batch,plan,opts,first)
                 self.assertIsNotNone(selected)

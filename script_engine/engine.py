@@ -10,7 +10,8 @@ from .accounting import UsageLedger,UsageSummary,Tokens
 from .alignment import Alignment,Discrepancy,analyze
 from .contracts import Job,Progress
 from .errors import Cancellation,EngineError,ErrorCode
-from .pipeline import PROMPT_VERSION,prepare,batches,translation_dispatch_request,estimate_input,validate_response,reconstruct,split_failed_batch
+from .pipeline import (PROMPT_VERSION,BatchResult,CueRepair,prompt_version,prepare,batches,
+                       translation_dispatch_request,estimate_input,validate_response,reconstruct,split_failed_batch)
 from .storage import MemoryBatchCache,JobRegistry,OutputDirectory,OutputReceipt,fingerprint
 from .subtitles import read_srt
 
@@ -57,10 +58,11 @@ class SubtitleEngine:
         if arabic.path==english.path or arabic.sha256==english.sha256:raise EngineError(ErrorCode.INCOMPATIBLE,'Both distinct bilingual inputs are required.')
         alignment=analyze(arabic,english,job.evidence)
         plan=prepare(arabic,english,alignment,job.options,acknowledge_unmatched=job.authorization.acknowledge_unmatched)
-        work=batches(plan,job.options)
+        work=batches(plan,job.options,config)
         # Exclude execution limits, pricing, credentials themselves and retry policy from content keys.
         provider_key=asdict(config);provider_key.pop('timeout_seconds',None)
-        common={'prompt_version':PROMPT_VERSION,'arabic_sha256':arabic.sha256,'english_sha256':english.sha256,'provider':provider_key,'timing':job.options.timing,'glossary':job.options.glossary,'line_limit':job.options.line_limit,'context_cues':job.options.context_cues,'max_output_tokens':job.options.max_output_tokens,'timeline':asdict(alignment.timeline)}
+        common={'prompt_version':prompt_version(job.options.timing,PROMPT_VERSION),'arabic_sha256':arabic.sha256,'english_sha256':english.sha256,'provider':provider_key,'timing':job.options.timing,'glossary':job.options.glossary,'line_limit':job.options.line_limit,'context_cues':job.options.context_cues,'timeline':asdict(alignment.timeline)}
+        if not work[0].compact:common['max_output_tokens']=job.options.max_output_tokens
         key=fingerprint({**common,'pair_id':job.pair_id,'batch_size':job.options.batch_size,'suffix':job.options.suffix,'review':job.options.review,'batches':[fingerprint(b.request.cache_identity()) for b in work]})
         self.output.check_available(arabic,job.options.suffix,job.reprocess)
         self.jobs.claim(key,job.id,job.reprocess)
@@ -70,10 +72,12 @@ class SubtitleEngine:
             if progress:
                 try:progress(Progress(job.id,stage,completed,phase_total,requests,cached))
                 except Exception:pass  # Observability must not change processing or publication.
-        def dispatch_batch(batch,request,phase,batch_key):
+        def dispatch_batch(batch,request,phase,batch_key,depth):
             nonlocal requests
             dispatch_base=translation_dispatch_request(request)
             dispatch=dispatch_base
+            repair=None
+            active=batch
             for attempt in range(job.options.retry.attempts):
                 cancellation.check()
                 estimated=Tokens(input=estimate_input(dispatch),output=dispatch.max_output_tokens)
@@ -93,7 +97,8 @@ class SubtitleEngine:
                 requests+=1;start=monotonic();response=None;error=None
                 try:
                     response=adapter.generate(dispatch,cancellation)
-                    result=validate_response(response.text,batch,job.options)
+                    result=validate_response(response.text,active,job.options,wire=True)
+                    if repair:result=repair.merge(result,batch,job.options)
                 except EngineError as exc:error=exc
                 except Exception:error=EngineError(ErrorCode.INVALID_RESPONSE,'Adapter or response validation failed.',uncertain_charge=True)
                 detail=None
@@ -123,14 +128,32 @@ class SubtitleEngine:
                 reported_usage=error.usage is not None and error.usage.input is not None and error.usage.output is not None
                 if config.metered and error.uncertain_charge and not reported_usage and error.reported_cost is None and response is None and not job.authorization.allow_uncertain_retries:
                     may_retry=False
-                if not may_retry or attempt+1>=job.options.retry.attempts:raise error
+                if not may_retry:raise error
+                exhausted=attempt+1>=job.options.retry.attempts
+                # Repeating the same cap after truncation rarely helps. Only
+                # subdivide after the authorization and billing checks above.
+                if not repair and depth<MAX_SUBDIVISION_DEPTH and ((error.truncated and batch.compact) or
+                                                    (exhausted and error.code in STRUCTURAL_RESPONSE_ERRORS)):
+                    children=split_failed_batch(batch,plan,job.options)
+                    if children:return children
+                if exhausted:raise error
                 delay=max(job.options.retry.initial_delay*2**attempt,error.retry_after or 0)
                 if delay>job.options.retry.maximum_delay:raise error
+                if isinstance(error,CueRepair):
+                    candidate=error.request(batch,plan,job.options)
+                    if estimate_input(candidate.request)<=job.options.max_input_estimate:
+                        repair=error
+                        active=candidate
+                        dispatch_base=candidate.request
+                        dispatch=dispatch_base
                 if error.code in (ErrorCode.INVALID_RESPONSE,*STRUCTURAL_RESPONSE_ERRORS):
-                    decisions='translate, keep, uncertain'
-                    ids=json.dumps([t.cue.id for t in batch.targets],ensure_ascii=False)
-                    correction='translate'
-                    reminder=f' Previous response failed validation: {error} Return valid JSON with exactly these IDs in order: {ids}. Each row has id, decision, text; use only {decisions}. {correction} requires nonempty Arabic dialogue; preservation requires "". Complete every requested row.'
+                    if repair:
+                        reminder=' Previous candidate exceeded the line limit. Shorten the translation while preserving meaning, tone and speaker turns.'
+                    elif batch.compact:
+                        reminder=f' Previous response failed validation: {error} Return one compact row for each target ID in order. Check the line limit and speaker turns.'
+                    else:
+                        ids=json.dumps([t.cue.id for t in batch.targets],ensure_ascii=False)
+                        reminder=f' Previous response failed validation: {error} Return valid JSON with exactly these IDs in order: {ids}. Each row has id, decision, text; use only translate, keep, uncertain. translate requires nonempty Arabic dialogue; preservation requires "". Complete every requested row.'
                     revised=replace(dispatch_base,system=dispatch_base.system+reminder)
                     if estimate_input(revised)<=job.options.max_input_estimate:dispatch=revised
                 report('retry-wait');cancellation.wait(delay)
@@ -141,8 +164,8 @@ class SubtitleEngine:
             cancellation.check()
             identity={**common,'phase':phase,'request':request.cache_identity(),'targets':[t.cue.id for t in batch.targets],
                       'reprocessing_job':job.id if job.reprocess else None}
-            # Retain the ordinary cache key exactly. Recovery children have a
-            # deterministic, distinct namespace linked to their original parent.
+            # Recovery children have a deterministic, distinct namespace
+            # linked to their original parent.
             if parent is not None:
                 identity.update(recovery_policy=RECOVERY_POLICY,parent_batch=parent,branch=branch)
             batch_key=fingerprint(identity)
@@ -171,19 +194,11 @@ class SubtitleEngine:
                 partition=fingerprint([child.request.cache_identity() for child in children])
                 if children and marker.get('partition')==partition:
                     return recover(children)
-            try:
-                return dispatch_batch(batch,request,phase,batch_key)
-            except EngineError as error:
-                if error.code not in STRUCTURAL_RESPONSE_ERRORS or depth>=MAX_SUBDIVISION_DEPTH:
-                    raise
-                children=split_failed_batch(batch,plan,job.options)
-                if not children:
-                    raise
-                # Persist a deterministic partition before requesting any
-                # children. A resumed job can reuse the validated child entries
-                # without paying for the failed parent again.
-                self.cache.put(marker_key,{'partition':fingerprint([child.request.cache_identity() for child in children])})
-                return recover(children)
+            result=dispatch_batch(batch,request,phase,batch_key,depth)
+            if isinstance(result,BatchResult):return result
+            # Persist a deterministic partition before requesting children.
+            self.cache.put(marker_key,{'partition':fingerprint([child.request.cache_identity() for child in result])})
+            return recover(result)
 
         try:
             report('aligned')

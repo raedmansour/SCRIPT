@@ -35,7 +35,7 @@ class EngineError(Exception):
     """Only engine-authored messages are permitted; never include remote bodies or secrets."""
     def __init__(self, code: ErrorCode, message: str, *, retryable: bool = False,
                  retry_after: float | None = None, uncertain_charge: bool = False,
-                 usage=None, reported_cost=None):
+                 usage=None, reported_cost=None, truncated=False):
         super().__init__(message)
         self.code = code
         self.retryable = retryable
@@ -43,6 +43,7 @@ class EngineError(Exception):
         self.uncertain_charge = uncertain_charge
         self.usage = usage
         self.reported_cost = reported_cost
+        self.truncated = truncated
 
 
 class Cancellation:

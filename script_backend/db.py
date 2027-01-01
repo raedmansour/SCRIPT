@@ -148,6 +148,11 @@ MIGRATIONS = (
     """
     CREATE INDEX jobs_catalog_file ON jobs(json_extract(snapshot,'$.pair.catalog_file_id'),state);
     """,
+    """
+    UPDATE settings SET value=json_set(value,'$.batch_size',16)
+    WHERE name='preferences' AND json_extract(value,'$.batch_size')=8
+          AND json_extract(value,'$.mode')='manual';
+    """,
 )
 
 

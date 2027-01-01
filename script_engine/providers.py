@@ -323,11 +323,25 @@ class BaseAdapter:
 
 
 def _chat_usage(body):
-    u=body.get('usage');
+    u=body.get('usage')
     if not isinstance(u,dict):return None,None
-    prompt=u.get('prompt_tokens_details') or u.get('input_tokens_details');completion=u.get('completion_tokens_details')
-    prompt=prompt if isinstance(prompt,dict) else {};completion=completion if isinstance(completion,dict) else {}
-    try:tokens=Tokens(_integer(u.get('prompt_tokens')),_integer(u.get('completion_tokens')),_integer(prompt.get('cached_tokens',u.get('prompt_cache_hit_tokens'))),_integer(completion.get('reasoning_tokens')),_integer(prompt.get('cache_write_tokens',u.get('cache_write_tokens'))))
+    # Some gateways split the cache fields across the two detail objects.
+    # An explicit zero is meaningful. Missing or conflicting counts stay unknown.
+    def count(*fields):
+        values=[source[key] for source,key in fields if isinstance(source,dict) and key in source]
+        if not values or any(_integer(v) is None or v!=values[0] for v in values):return None
+        return values[0]
+    prompt=u.get('prompt_tokens_details')
+    inputs=u.get('input_tokens_details')
+    completion=u.get('completion_tokens_details')
+    outputs=u.get('output_tokens_details')
+    try:
+        tokens=Tokens(
+            input=count((u,'prompt_tokens'),(u,'input_tokens')),
+            output=count((u,'completion_tokens'),(u,'output_tokens')),
+            cached_input=count((prompt,'cached_tokens'),(inputs,'cached_tokens'),(u,'prompt_cache_hit_tokens')),
+            reasoning=count((completion,'reasoning_tokens'),(outputs,'reasoning_tokens')),
+            cache_write=count((prompt,'cache_write_tokens'),(inputs,'cache_write_tokens'),(u,'cache_write_tokens')))
     except ValueError:tokens=None
     return tokens,_cost(u.get('cost'))
 
@@ -354,9 +368,10 @@ class ChatAdapter(BaseAdapter):
         tokens,cost=_chat_usage(body)
         if kind!=ProviderKind.OPENROUTER:cost=None
         try:
-            choice=body['choices'][0];message=choice['message'];text=message['content']
+            choice=body['choices'][0]
             if choice.get('finish_reason')=='length':
-                raise EngineError(ErrorCode.INVALID_RESPONSE,'Provider reached the output token limit.',retryable=True,uncertain_charge=True,usage=tokens,reported_cost=cost)
+                raise EngineError(ErrorCode.INVALID_RESPONSE,'Provider reached the output token limit.',retryable=True,uncertain_charge=True,usage=tokens,reported_cost=cost,truncated=True)
+            message=choice['message'];text=message['content']
             if len(body['choices'])!=1 or choice.get('finish_reason')!='stop' or not isinstance(text,str) or not text.strip() or message.get('refusal') or message.get('tool_calls'):
                 raise ValueError()
             if kind!=ProviderKind.CUSTOM and not body.get('model'):raise ValueError()
@@ -406,7 +421,10 @@ class GeminiAdapter(BaseAdapter):
             try:tokens=Tokens(inp,output,_integer(usage.get('cachedContentTokenCount')),reason)
             except ValueError:pass
         try:
-            candidates=body['candidates'];candidate=candidates[0];parts=candidate['content']['parts']
+            candidates=body['candidates'];candidate=candidates[0]
+            if candidate.get('finishReason')=='MAX_TOKENS':
+                raise EngineError(ErrorCode.INVALID_RESPONSE,'Provider reached the output token limit.',retryable=True,uncertain_charge=True,usage=tokens,truncated=True)
+            parts=candidate['content']['parts']
             if len(candidates)!=1 or candidate.get('finishReason')!='STOP' or any('functionCall' in p for p in parts):raise ValueError()
             text=''.join(p['text'] for p in parts if 'text' in p and not p.get('thought'))
             if not text.strip():raise ValueError()
@@ -443,6 +461,8 @@ class OllamaAdapter(BaseAdapter):
         body=self._json('POST','/chat',cancellation,payload)
         tokens=Tokens(_integer(body.get('prompt_eval_count')),_integer(body.get('eval_count')))
         try:
+            if body.get('done_reason')=='length':
+                raise EngineError(ErrorCode.INVALID_RESPONSE,'Provider reached the output token limit.',retryable=True,usage=tokens,truncated=True)
             text=body['message']['content']
             if body.get('done') is not True or body.get('done_reason') not in ('stop',None) or not isinstance(text,str) or not text.strip():raise ValueError()
             resolved=self._resolved(body.get('model'),self._model())

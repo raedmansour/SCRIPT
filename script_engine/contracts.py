@@ -91,11 +91,11 @@ class RetryPolicy:
 class EngineOptions:
     timing: TimingStrategy = TimingStrategy.ENGLISH
     suffix: str = 'NOIR'
-    batch_size: int = 8
+    batch_size: int = 16
     context_cues: int = 2
     glossary: tuple[tuple[str,str],...] = ()
     max_input_estimate: int = 12000
-    max_output_tokens: int = 1600
+    max_output_tokens: int | None = None
     max_requests: int = 250
     line_limit: int = 48
     reading_speed: float = 20.
@@ -105,6 +105,9 @@ class EngineOptions:
     verified_efforts: tuple[str,...] = ()
 
     def __post_init__(self):
+        if self.max_output_tokens is None:
+            # Allow longer edits and reasoning within the adaptive ceiling.
+            object.__setattr__(self,'max_output_tokens',2100 if self.timing==TimingStrategy.ARABIC else 1600)
         if self.reasoning_effort is not None and self.reasoning_effort not in EFFORTS:
             raise EngineError(ErrorCode.CONFIGURATION,'Invalid reasoning effort.')
         if any(level not in EFFORTS for level in self.verified_efforts):

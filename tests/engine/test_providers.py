@@ -68,6 +68,31 @@ class ProvidersTest(unittest.TestCase):
         del usage['prompt_tokens_details']['cache_write_tokens']
         self.assertIsNone(price.calculate(adapter.generate(self.request,self.cancel).tokens))
 
+    def test_cache_details_preserve_zero_and_distinguish_missing_or_conflicting_counts(self):
+        usage={'prompt_tokens':2080,'completion_tokens':418,
+               'prompt_tokens_details':{'cached_tokens':0},
+               'input_tokens_details':{'cache_write_tokens':2077},
+               'completion_tokens_details':{'reasoning_tokens':190}}
+        adapter,_=self.adapter(ProviderKind.OPENAI,lambda r,c:chat_response('synthetic',usage=usage))
+        self.assertEqual(adapter.generate(self.request,self.cancel).tokens,Tokens(2080,418,0,190,2077))
+        usage['input_tokens_details']['cached_tokens']=3
+        self.assertIsNone(adapter.generate(self.request,self.cancel).tokens.cached_input)
+        del usage['prompt_tokens_details']['cached_tokens']
+        self.assertEqual(adapter.generate(self.request,self.cancel).tokens.cached_input,3)
+        del usage['input_tokens_details']['cached_tokens']
+        self.assertIsNone(adapter.generate(self.request,self.cancel).tokens.cached_input)
+
+    def test_other_providers_preserve_usage_on_truncation(self):
+        cases=((ProviderKind.GEMINI,{'candidates':[{'finishReason':'MAX_TOKENS'}],
+                    'usageMetadata':{'promptTokenCount':100,'candidatesTokenCount':12,'thoughtsTokenCount':8}}),
+               (ProviderKind.OLLAMA,{'done':True,'done_reason':'length','prompt_eval_count':100,'eval_count':20}))
+        for kind,body in cases:
+            adapter,_=self.adapter(kind,lambda r,c:response(body))
+            with self.assertRaises(EngineError) as caught:
+                adapter.generate(self.request,self.cancel)
+            self.assertTrue(caught.exception.truncated)
+            self.assertEqual(caught.exception.usage.output,20)
+
     def test_unsupported_effort_is_rejected_before_transport(self):
         for kind,model in ((ProviderKind.OPENAI,'gpt-4o'),(ProviderKind.DEEPSEEK,'deepseek-flash'),
                            (ProviderKind.GEMINI,'gemini-3-pro-preview'),(ProviderKind.CUSTOM,'gpt-6.2-sol'),

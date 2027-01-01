@@ -16,7 +16,7 @@ from .ledger import budget, pricing
 from .service import fail, provider_config, transition, record_authorization
 from .automation_policy import policy_valid, current_price
 from .monitoring import file_monitored
-from script_engine.pipeline import PROMPT_VERSION
+from script_engine.pipeline import prompt_version
 
 
 ACTIVE = ('preparing','processing')
@@ -124,7 +124,7 @@ class JobManager:
     @staticmethod
     def legacy_incompatible(connection,row):
         snap=decode(row['snapshot'])
-        return snap['options'].get('review',False) or (snap.get('prompt_version')!=PROMPT_VERSION and connection.execute('SELECT 1 FROM usage WHERE job_id=?',(row['id'],)).fetchone() is not None)
+        return snap['options'].get('review',False) or (snap.get('prompt_version')!=prompt_version(snap['options']['timing']) and connection.execute('SELECT 1 FROM usage WHERE job_id=?',(row['id'],)).fetchone() is not None)
 
     def claim(self):
         with self.db.transaction(True) as connection:
@@ -158,8 +158,9 @@ class JobManager:
                 if auth['mode']=='automatic' and not policy_valid(connection,auth):
                     transition(connection,row['id'],'awaiting-authorization','automatic_policy_changed')
                     continue
-                if snap.get('prompt_version')!=PROMPT_VERSION:
-                    snap['prompt_version']=PROMPT_VERSION
+                version=prompt_version(snap['options']['timing'])
+                if snap.get('prompt_version')!=version:
+                    snap['prompt_version']=version
                     connection.execute('UPDATE jobs SET snapshot=? WHERE id=?',(encode(snap),row['id']))
                 provider=snap['provider']['id']
                 if running.get(provider,0)>=limits.get(provider,maximum):

@@ -30,17 +30,21 @@ def chat_response(text,model='fixture-model',**fields):
 
 
 def request_targets(request):
-    body=json.loads(request.body);return json.loads(body['messages'][-1]['content'])['target_cues']
+    body=json.loads(request.body)
+    targets=json.loads(body['messages'][-1]['content'])['target_cues']
+    return [dict(id=row[0],speaker_turns=row[5] if len(row)>5 else 1) if isinstance(row,list) else row for row in targets]
 
 
 class FixtureHandler:
     def __call__(self,request,cancellation):
         body=json.loads(request.body);data=json.loads(body['messages'][1]['content']);rows=[]
-        for item in data['target_cues']:
+        for item in request_targets(request):
             # Deliberately synthetic, distinct Arabic content; not evidence of AI quality.
             text='جملة عربية اصطناعية رقم '+item['id']
             if item['speaker_turns']==2:text='- سؤال اصطناعي '+item['id']+'\n- جواب اصطناعي '+item['id']
             rows.append({'id':item['id'],'decision':'translate','text':text})
+        if isinstance(data['target_cues'][0],list):
+            rows=[[r['id'],'t',r['text']] for r in rows]
         return chat_response(json.dumps({'cues':rows},ensure_ascii=False),body['model'])
 
 

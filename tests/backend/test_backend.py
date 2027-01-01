@@ -78,7 +78,7 @@ class BackendTests(TestCase):
             with db.transaction() as conn:
                 self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0],len(MIGRATIONS))
                 self.assertEqual(conn.execute('PRAGMA foreign_keys').fetchone()[0],1)
-                self.assertEqual(setting(conn,'preferences')['batch_size'],8)
+                self.assertEqual(setting(conn,'preferences')['batch_size'],16)
                 self.assertEqual(conn.execute('PRAGMA journal_mode').fetchone()[0],'wal' if wal_supported() else 'delete')
             with self.assertRaises(RuntimeError):
                 with db.transaction(True) as conn:
@@ -291,7 +291,7 @@ class BackendTests(TestCase):
             self.assertEqual(body['thinking'],{'type':'disabled'})
             payload=json.loads(body['messages'][1]['content'])
             self.assertNotIn('review_candidate',payload['target_cues'][0])
-            ids=[int(t['id']) for t in payload['target_cues']]
+            ids=[int(t[0]) for t in payload['target_cues']]
             calls.append(ids);payloads.append(payload)
             if ids==list(range(9,17)):
                 return chat_response('{"cues":[]}',model='deepseek-flash')
@@ -303,7 +303,7 @@ class BackendTests(TestCase):
         self.assertEqual(calls,[list(range(1,9)),list(range(9,17)),list(range(9,17)),list(range(9,13)),list(range(13,17)),list(range(17,25))])
         self.assertTrue(all('bilingual_context_only' in payload for payload in payloads))
         for payload,expected in ((payloads[3],'13'),(payloads[4],'12')):
-            self.assertIn(expected,{c['id'] for c in payload['bilingual_context_only']['arabic']})
+            self.assertIn(expected,{c[0] for c in payload['bilingual_context_only']['arabic']})
         records=self.service.ledger.records(job)
         self.assertEqual(len(records),6)
         self.assertEqual(sum(r.error==ErrorCode.TARGET_CUE_COUNT for r in records),2)
@@ -321,7 +321,7 @@ class BackendTests(TestCase):
         job=self.service.admit('scope',actor='owner',approved=True,allow_paid=True)[0]
         fixture=FixtureHandler();calls=[]
         def interrupted(request,cancel):
-            ids=[int(t['id']) for t in json.loads(json.loads(request.body)['messages'][1]['content'])['target_cues']]
+            ids=[int(t[0]) for t in json.loads(json.loads(request.body)['messages'][1]['content'])['target_cues']]
             calls.append(ids)
             if ids==list(range(9,17)):
                 return chat_response('{"cues":[]}')
@@ -342,7 +342,7 @@ class BackendTests(TestCase):
         self.restart()
         resumed=[]
         def success(request,cancel):
-            resumed.append([int(t['id']) for t in json.loads(json.loads(request.body)['messages'][1]['content'])['target_cues']])
+            resumed.append([int(t[0]) for t in json.loads(json.loads(request.body)['messages'][1]['content'])['target_cues']])
             return fixture(request,cancel)
         self.transport.handler=success
         self.manager.action(job,'retry',actor='owner',approved=True)

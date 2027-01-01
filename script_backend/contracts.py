@@ -40,7 +40,7 @@ class Preferences(StrictModel):
     review: bool = False
     timing: TimingStrategy = TimingStrategy.ENGLISH
     max_requests: int = Field(default=250,ge=1,le=5000)
-    batch_size: int = Field(default=8,ge=1,le=50)
+    batch_size: int = Field(default=16,ge=1,le=50)
     context_cues: int = Field(default=2,ge=0,le=10)
 
 

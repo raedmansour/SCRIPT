@@ -22,7 +22,13 @@ function Cost({value}:{value:Money|null|undefined}){const {t}=useI18n();return <
 function UsageDetails({data}:{data:Usage}){
  const {t}=useI18n();const u=data.usage;
  const costs=[['Estimated cost',u.known_estimated_request_cost],['Calculated cost',u.known_calculated_cost],['Provider-reported cost',u.known_provider_reported_cost],['Verified billing',u.actual_billing]] as const;
- return <div className="form-body"><div className="usage-metrics">{[['Processing duration (seconds)',u.duration_seconds===null?null:Math.round(u.duration_seconds)],['Requests',u.requests],['Input tokens',u.provider_tokens.input],['Output tokens',u.provider_tokens.output],['Reasoning tokens',u.provider_tokens.reasoning],['Cache write tokens',u.provider_tokens.cache_write]].filter(([,value])=>value!==null&&Number(value)>0).map(([label,value])=><div key={label}><small>{t(String(label))}</small><strong>{value}</strong></div>)}</div>
+ const tokens=u.provider_tokens;
+ const metrics=[
+  ['Processing duration (seconds)',u.duration_seconds===null?null:Math.round(u.duration_seconds)],
+  ['Requests',u.requests],['Input tokens',tokens.input],['Output tokens',tokens.output],
+  ['Reasoning tokens',tokens.reasoning],['Cached input tokens',tokens.cached_input],['Cache write tokens',tokens.cache_write]
+ ] as const;
+ return <div className="form-body"><div className="usage-metrics">{metrics.filter(([,value])=>value!==null).map(([label,value])=><div key={label}><small>{t(label)}</small><strong>{value}</strong></div>)}</div>
  {costs.filter(([,value])=>value).map(([label,value])=><p key={label}>{t(label)}: <Cost value={value}/></p>)}{!costs.some(([,value])=>value)&&<p className="muted">{t('Actual spending unavailable')}</p>}
  {!!data.uncertain_requests&&<p>{t('Uncertain charges')}: {data.uncertain_requests}</p>}</div>
 }

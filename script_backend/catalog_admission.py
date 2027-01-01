@@ -1,6 +1,6 @@
 """Trusted catalog scope expansion and durable job admission."""
 from pathlib import Path
-from dataclasses import asdict
+from dataclasses import asdict,replace
 
 from script_engine.errors import EngineError, ErrorCode
 from script_engine.storage import fingerprint
@@ -186,14 +186,15 @@ class CatalogAdmission:
             if not active:
                 return {**result,'eligible_pairs':len(files),'estimates':[],'provider':None,'estimated_cost':None}
             price=pricing(current_price(connection,active['provider_id'],active['model']))
-            metered=self.service.get_provider(connection,active['provider_id']).metered
+            provider=replace(self.service.get_provider(connection,active['provider_id']),model=active['model'])
+            metered=provider.metered
             rows=[file_row(connection,id) for id in list(files)[:limit]]
             options=EngineOptions(**{**execution_options(prefs,connection,active),'timing':TimingStrategy(prefs['timing'])})
         estimates=[]
         for row in rows:
             try:
                 pair=trusted_pair(self.service,row)
-                work=plan_estimates(Path(pair['arabic']),Path(pair['english']),options,request.get('acknowledge_unmatched',False) or options.timing==TimingStrategy.ARABIC)
+                work=plan_estimates(Path(pair['arabic']),Path(pair['english']),options,request.get('acknowledge_unmatched',False) or options.timing==TimingStrategy.ARABIC,provider)
                 tokens=Tokens(sum(b.input for b in work),sum(b.output for b in work))
                 money=price.reserve_estimate(tokens) if price else None
                 entry={'file_id':row['id'],'translation_requests':len(work),'estimated_tokens':asdict(tokens),'estimated_cost':asdict(money) if money else None}

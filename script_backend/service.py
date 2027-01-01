@@ -19,7 +19,7 @@ from script_engine.contracts import EngineOptions, ScopeKind, TimingStrategy
 from script_engine.storage import fingerprint, output_name
 from script_engine.subtitles import read_srt
 from script_engine.alignment import analyze, PairEvidence
-from script_engine.pipeline import PROMPT_VERSION, prepare, batches, estimate_input, translation_dispatch_request
+from script_engine.pipeline import prompt_version, prepare, batches, estimate_input, translation_dispatch_request
 from script_engine.accounting import Tokens
 from script_engine.providers import REASONING_LEVELS, reasoning_levels
 from .db import Database, decode, encode, now, setting, save_setting
@@ -51,10 +51,10 @@ def record_authorization(connection, job_id, auth, snapshot):
     connection.execute('INSERT INTO authorizations(job_id,evidence,timestamp) VALUES (?,?,?)',(job_id,encode(evidence),now()))
 
 
-def plan_estimates(arabic,english,options,acknowledge_unmatched=False):
+def plan_estimates(arabic,english,options,acknowledge_unmatched=False,provider=None):
     ar,en=read_srt(arabic),read_srt(english)
     plan=prepare(ar,en,analyze(ar,en,PairEvidence(True)),options,acknowledge_unmatched=acknowledge_unmatched)
-    work=batches(plan,options)
+    work=batches(plan,options,provider)
     return [Tokens(input=max(estimate_input(batch.request),estimate_input(translation_dispatch_request(batch.request))),output=batch.request.max_output_tokens) for batch in work]
 
 
@@ -558,7 +558,7 @@ class Service:
                 job_id = uuid4().hex
                 if partial:
                     options=EngineOptions(**{**job_options,'timing':TimingStrategy(prefs['timing'])})
-                    estimates=plan_estimates(Path(pair['arabic']),Path(pair['english']),options,acknowledge_unmatched)
+                    estimates=plan_estimates(Path(pair['arabic']),Path(pair['english']),options,acknowledge_unmatched,provider)
                     if len(estimates)>options.max_requests:
                         fail(ErrorCode.REQUEST_LIMIT)
                     limits=budget(current_budget)
@@ -568,7 +568,7 @@ class Service:
                         ledger=self.ledger.load(connection,'WHERE timestamp>=?',(now()[:7],))
                         ledger.reserve(job_id,provider.id,provider.model,Tokens(sum(b.input for b in estimates),sum(b.output for b in estimates)),pricing(price),limits,metered=True)
                 recovery=setting(connection,'automation')
-                snapshot = {'provider':asdict(provider),'pair':pair,'scope':scope_data,'options':job_options,'budget':current_budget,'pricing':price,'reprocess':reprocess,'prompt_version':PROMPT_VERSION,'direct':direct,
+                snapshot = {'provider':asdict(provider),'pair':pair,'scope':scope_data,'options':job_options,'budget':current_budget,'pricing':price,'reprocess':reprocess,'prompt_version':prompt_version(prefs['timing']),'direct':direct,
                             'recovery':{key:recovery[key] for key in ('retry_minutes','max_retries')}}
                 auth = {'actor':actor,'authorized_at':now(),'mode':'automatic' if automatic else 'manual','trigger':'new-eligible' if automatic else 'manual','approved':True,'allow_paid':allow_paid or direct,
                         'allow_reprocess':reprocess,'acknowledge_unmatched':acknowledge_unmatched,'allow_uncertain_retries':False,'provider_id':provider.id,'model':provider.model}
@@ -605,13 +605,14 @@ class Service:
                 fail('missing_prerequisites')
             pair_ids = decode(scope[0])
             price = pricing(current_price(connection,active['provider_id'],active['model']))
-            metered = self.get_provider(connection,active['provider_id']).metered
+            provider = replace(self.get_provider(connection,active['provider_id']),model=active['model'])
+            metered = provider.metered
             pairs = [(id,decode(connection.execute('SELECT data FROM pairs WHERE id=?',(id,)).fetchone()[0])) for id in pair_ids[offset:offset+limit]]
             options = EngineOptions(**{**execution_options(prefs,connection,active),'timing':TimingStrategy(prefs['timing'])})
         result = []
         for id,pair in pairs:
             a,e,_ = verify_pair(self.config,pair)
-            work=plan_estimates(a,e,options,acknowledge_unmatched)
+            work=plan_estimates(a,e,options,acknowledge_unmatched,provider)
             estimated=Tokens(sum(b.input for b in work),sum(b.output for b in work))
             cost = price.reserve_estimate(estimated) if price else None
             entry={'pair_id':id,'translation_requests':len(work),'estimated_tokens':asdict(estimated),'estimated_cost':asdict(cost) if cost else None,'review_additional_requests':0}

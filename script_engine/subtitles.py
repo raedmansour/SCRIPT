@@ -149,6 +149,10 @@ def validate_languages(arabic: Subtitle, english: Subtitle) -> None:
     validate_language(english,'en')
 
 
+class LineOverflow(EngineError):
+    """A valid dialogue candidate could not be fitted to the subtitle lines."""
+
+
 def format_arabic(text: str, reference: str, *, line_limit: int = 48) -> str:
     """Preserve all words while normalizing visible line breaks; reject unsafe output."""
     if not isinstance(text,str) or not text.strip() or _CONTROL.search(text) or '\r' in text or '-->' in text or '<' in text or '>' in text or '{' in text or '}' in text or _SDH.search(text) or _OUTPUT_MARKER.search(text):
@@ -172,10 +176,10 @@ def format_arabic(text: str, reference: str, *, line_limit: int = 48) -> str:
         if len(' '.join(words))<=line_limit:lines=[' '.join(words)]
         else:
             fits=[(' '.join(words[:i]),' '.join(words[i:])) for i in range(1,len(words)) if len(' '.join(words[:i]))<=line_limit and len(' '.join(words[i:]))<=line_limit]
-            if not fits:raise EngineError(ErrorCode.INVALID_RESPONSE,'Candidate cannot fit two subtitle lines.')
+            if not fits:raise LineOverflow(ErrorCode.INVALID_RESPONSE,'Candidate cannot fit two subtitle lines.')
             lines=list(min(fits,key=lambda pair:max(map(len,pair))))
     if len(lines)>2 or any(not line.strip('- ') or len(line)>line_limit for line in lines):
-        raise EngineError(ErrorCode.INVALID_RESPONSE,'Candidate exceeds subtitle line limits.')
+        raise LineOverflow(ErrorCode.INVALID_RESPONSE,'Candidate exceeds subtitle line limits.')
     return '\n'.join(lines)
 
 

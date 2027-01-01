@@ -27,6 +27,15 @@ Run the backup suite separately with an empty temporary backup directory. The br
 
 Keep the frontend package, lockfile, backend version, Docker label and local Compose image tag in sync for a release. The [publication workflow](.github/workflows/publish-docker.yml) checks the version on release tags and publishes both the versioned tag and `latest`. A push to main alone does not publish an image.
 
+## SCRIPT v1.2.0
+
+- Arabic-authoritative translation uses compact requests and explicit per-cue decisions. Adaptive batches contain up to 16 targets and keep shared speaker groups together. The engine retains the selected reasoning effort and cinematic Arabic policy.
+- The planner accounts for dialogue length, context and completion capacity. Spending checks continue to reserve the conservative input allowance and the full requested completion allowance.
+- Isolated line overflows can be repaired with one targeted retry. Truncated responses can be subdivided at safe boundaries. The complete parent must pass validation before publication.
+- Activity shows reported cache reads, writes and reasoning counts, including explicit zeros.
+
+Schema 15 changes the manual eight-cue default to 16. Other saved batch sizes and automatic policy settings are preserved. Previously billed Arabic jobs using the incompatible format require explicit resolution before resuming. The update does not initiate reprocessing.
+
 ## SCRIPT v1.1.2
 
 - Model pricing now uses verified standard text rates for supported OpenAI, DeepSeek and Gemini models. Saved rates take precedence. OpenAI GPT-6.2 Sol uses USD 2.00 input, 10.00 output, 0.10 cached input and 2.50 for default 30-minute cache writes per million tokens.

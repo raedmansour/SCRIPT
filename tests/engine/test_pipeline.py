@@ -8,7 +8,7 @@ from decimal import Decimal
 from datetime import date
 
 from script_engine import *
-from script_engine.pipeline import prepare,batches,validate_response,reconstruct,estimate_input
+from script_engine.pipeline import prepare,batches,validate_response,reconstruct,estimate_input,estimated_prompt_tokens
 from script_engine.subtitles import format_arabic,serialize
 from script_engine.storage import output_name
 from fixtures import FixtureProject,FixtureHandler,request_targets,chat_response,response,srt
@@ -186,7 +186,7 @@ class SelectiveEnhancementTests(unittest.TestCase):
         payload=json.loads(group.request.user)
         self.assertEqual(payload['shared_alignment_groups']['3']['target_ids'],['3','4'])
         nearby=payload['bilingual_context_only']
-        self.assertTrue({row['id'] for row in nearby['english']}.isdisjoint(
+        self.assertTrue({row[0] for row in nearby['english']}.isdisjoint(
             source for target in group.targets for source in target.english_ids))
         self.assertEqual(self.plan.preserved['5'],'جملة عربية بلا مرجع.')
         self.assertEqual(self.plan.preserved['9'],'[ضحك]')
@@ -194,9 +194,9 @@ class SelectiveEnhancementTests(unittest.TestCase):
         gap_ids=set()
         for batch in self.work:
             payload=json.loads(batch.request.user)
-            gaps={row['id'] for row in payload.get('intervening_context_only',[])}
+            gaps={row[0] for row in payload.get('gap',[])}
             gap_ids.update(gaps)
-            self.assertTrue(gaps.isdisjoint(row['id'] for row in payload['bilingual_context_only']['arabic']))
+            self.assertTrue(gaps.isdisjoint(row[0] for row in payload['bilingual_context_only']['arabic']))
         self.assertIn('5',gap_ids)
 
     def test_mock_selective_corrections_and_keep_exact_original_slots(self):
@@ -330,6 +330,124 @@ class PipelineTests(unittest.TestCase):
             opts=EngineOptions(timing=TimingStrategy.ARABIC,batch_size=8,max_requests=3,retry=RetryPolicy(2,0,0))
             assert_error(self,ErrorCode.REQUEST_LIMIT,lambda:engine.process(project.job(options=opts)))
             self.assertEqual(sizes,[8,8,4])
+            self.assertFalse(list(project.out.glob('*.srt')))
+
+    def test_compact_decisions_validate_and_round_trip_to_canonical_cache(self):
+        with FixtureProject() as project:
+            opts=EngineOptions(timing=TimingStrategy.ARABIC,batch_size=2)
+            ar,en=read_srt(project.a),read_srt(project.e)
+            batch=batches(prepare(ar,en,analyze(ar,en,PairEvidence(True)),opts),opts)[0]
+            data=json.loads(batch.request.user)
+            self.assertEqual(data['target_cues'][0],['1',[10000,13000],ar.cues[0].speech,en.cues[0].speech,['1']])
+            self.assertTrue(batch.compact)
+            result=validate_response('{"cues":[["1","k"],["2","u"]]}',batch,opts,wire=True)
+            self.assertEqual(result.withheld,('2',))
+            self.assertEqual(result.texts,{'1':ar.cues[0].text,'2':ar.cues[1].text})
+            self.assertEqual(validate_response(json.dumps(result.response),batch,opts),result)
+            for rows in ([['1','k']], [['1','k'],['1','k']], [['2','k'],['1','k']],
+                         [[1,'k'],['2','k']], [['1','k',''],['2','k']], [['1','u','text'],['2','k']],
+                         [['1','t'],['2','k']], [['1','t',''],['2','k']], [['1','t','أ'*100],['2','k']],
+                         [['1','t','نعم\u202e'],['2','k']], [['1','keep'],['2','k']],result.response['cues']):
+                with self.subTest(rows=rows),self.assertRaises(EngineError):
+                    validate_response(json.dumps({'cues':rows}),batch,opts,wire=True)
+            with self.assertRaises(EngineError):
+                validate_response('{"cues":[],"cues":[["1","k"],["2","u"]]}',batch,opts,wire=True)
+
+    def test_adaptive_packing_preserves_effort_and_enforces_limits(self):
+        with FixtureProject() as project:
+            self.recovery_fixture(project,48)
+            ar,en=read_srt(project.a),read_srt(project.e)
+            opts=EngineOptions(timing=TimingStrategy.ARABIC,reasoning_effort='medium')
+            plan=prepare(ar,en,analyze(ar,en,PairEvidence(True)),opts)
+            sol=ProviderConfig('openai',ProviderKind.OPENAI,model='gpt-6.2-sol')
+            work=batches(plan,opts,sol)
+            self.assertEqual([len(b.targets) for b in work],[16,16,16])
+            self.assertEqual(batches(plan,replace(opts,batch_size=24),sol),work)
+            self.assertTrue(all(b.request.reasoning_effort=='medium' for b in work))
+            self.assertTrue(all(estimated_prompt_tokens(b.request,sol)<estimate_input(b.request) for b in work))
+            self.assertEqual(estimated_prompt_tokens(work[0].request),estimate_input(work[0].request))
+            for limits in ({'reasoning_effort':'high','max_output_tokens':1600},{'max_output_tokens':1300},{'max_input_estimate':4400}):
+                tight=replace(opts,**limits)
+                smaller=batches(plan,tight,sol)
+                self.assertGreater(len(smaller),len(work))
+                self.assertEqual([t for b in smaller for t in b.targets],list(plan.targets))
+                for b in smaller:
+                    self.assertLessEqual(estimate_input(b.request),tight.max_input_estimate)
+                    self.assertLessEqual(b.request.max_output_tokens,tight.max_output_tokens)
+                    self.assertEqual(b.request.reasoning_effort,tight.reasoning_effort)
+
+    def test_truncation_subdivides_once_and_reuses_validated_parent(self):
+        with FixtureProject() as project:
+            self.recovery_fixture(project,16)
+            def handler(request,cancel):
+                if len(request_targets(request))==16:
+                    return response({'choices':[{'finish_reason':'length'}],
+                                     'usage':{'prompt_tokens':1700,'completion_tokens':1500}})
+                return FixtureHandler()(request,cancel)
+            opts=EngineOptions(timing=TimingStrategy.ARABIC,reasoning_effort='medium')
+            engine,transport=project.engine(handler)
+            job=project.job(options=opts,model='gpt-6.2-sol')
+            result=engine.process(job)
+            self.assertEqual([len(request_targets(r)) for r in transport.requests],[16,8,8])
+            self.assertEqual(result.usage.requests,3)
+            self.assertEqual(result.usage.provider_tokens.output,1560)
+            self.assertEqual([c.timestamp for c in read_srt(result.receipt.path).cues],
+                             [c.timestamp for c in read_srt(project.a).cues])
+            alternate=project.root/'replay'
+            alternate.mkdir()
+            resumed,resumed_transport=project.engine(handler,cache=engine.cache)
+            resumed.output=OutputDirectory(alternate)
+            replay=resumed.process(project.job('replay',options=opts,model='gpt-6.2-sol'))
+            self.assertEqual(replay.cached_batches,1)
+            self.assertFalse(resumed_transport.requests)
+            self.assertEqual(replay.receipt.sha256,result.receipt.sha256)
+
+    def test_unreported_truncation_does_not_dispatch_children(self):
+        with FixtureProject() as project:
+            engine,transport=project.engine(lambda r,c:response({'choices':[{'finish_reason':'length'}]}))
+            job=project.job(options=EngineOptions(timing=TimingStrategy.ARABIC))
+            assert_error(self,ErrorCode.INVALID_RESPONSE,lambda:engine.process(job))
+            self.assertEqual(len(transport.requests),1)
+            self.assertFalse(list(project.out.glob('*.srt')))
+
+    def test_only_one_validated_line_overflow_is_repaired(self):
+        for faults,expected in ((['3'],[16,1]),(['3','4'],[16,16])):
+            with self.subTest(faults=faults),FixtureProject() as project:
+                self.recovery_fixture(project,16)
+                def handler(request,cancel):
+                    targets=request_targets(request)
+                    if len(targets)==1:
+                        self.assertEqual(targets[0]['id'],'3')
+                        return chat_response('{"cues":[["3","t","صياغة موجزة."]]}')
+                    if len(transport.requests)>1:return FixtureHandler()(request,cancel)
+                    rows=[[t['id'],'t','أ'*100] if t['id'] in faults else [t['id'],'k'] for t in targets]
+                    return chat_response(json.dumps({'cues':rows},ensure_ascii=False))
+                engine,transport=project.engine(handler)
+                opts=EngineOptions(timing=TimingStrategy.ARABIC,retry=RetryPolicy(2,0,0))
+                result=engine.process(project.job(options=opts))
+                self.assertEqual([len(request_targets(r)) for r in transport.requests],expected)
+                self.assertEqual(result.usage.retries,1)
+                self.assertEqual(result.usage.requests,2)
+                if len(faults)==1:
+                    original=read_srt(project.a).cues
+                    final=read_srt(result.receipt.path).cues
+                    self.assertEqual(final[2].text,'صياغة موجزة.')
+                    self.assertEqual(final[:2]+final[3:],original[:2]+original[3:])
+                    records=engine.ledger.records()
+                    self.assertLess(records[1].reservation.estimated_tokens.input,records[0].reservation.estimated_tokens.input)
+                    self.assertLess(records[1].reservation.estimated_tokens.output,records[0].reservation.estimated_tokens.output)
+
+    def test_repair_cannot_publish_a_partial_parent(self):
+        with FixtureProject() as project:
+            def handler(request,cancel):
+                targets=request_targets(request)
+                if len(targets)==1:return chat_response('{"cues":[["1","keep"]]}')
+                rows=[[t['id'],'t','أ'*100] if t['id']=='1' else [t['id'],'k'] for t in targets]
+                return chat_response(json.dumps({'cues':rows},ensure_ascii=False))
+            engine,transport=project.engine(handler)
+            opts=EngineOptions(timing=TimingStrategy.ARABIC,retry=RetryPolicy(2,0,0))
+            assert_error(self,ErrorCode.INVALID_RESPONSE,lambda:engine.process(project.job(options=opts)))
+            self.assertEqual([len(request_targets(r)) for r in transport.requests],[6,1])
             self.assertFalse(list(project.out.glob('*.srt')))
 
     def test_stage1202_subdivision_never_runs_for_permanent_provider_failure(self):
