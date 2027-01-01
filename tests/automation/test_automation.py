@@ -102,6 +102,7 @@ class AutomationTests(TestCase):
         self.service.put_provider('fixture',{'kind':'openai','model':'fixture-model','enabled':True})
         self.service.credential('fixture','synthetic-ai-key')
         self.service.select('fixture','fixture-model')
+        self.price()
         self.automation.tick()
 
     def test_coverage_uses_downloaded_files_and_preserves_unavailable_inventory(self):
@@ -1207,11 +1208,12 @@ class AutomationTests(TestCase):
 
     def test_admission_budget_dry_run_and_unknown_price(self):
         self.ready('Show'); self.sync()
+        self.service.select('fixture','unpriced-model')
         self.service.set_budget({'currency':'USD','job':'0','monthly':'0'})
         result=self.admit(self.request('unknown'))
         self.assertFalse(result['accepted'])
-        self.assertEqual(result['blocked'][0]['code'],'budget')
-        self.price()
+        self.assertEqual(result['blocked'][0]['code'],'missing_model_pricing')
+        self.service.select('fixture','fixture-model')
         result=self.admit(self.request('zero'))
         self.assertFalse(result['accepted'])
         self.assertEqual(result['blocked'][0]['code'],'budget')

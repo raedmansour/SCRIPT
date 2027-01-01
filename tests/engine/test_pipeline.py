@@ -468,7 +468,7 @@ class PipelineTests(unittest.TestCase):
 
     def test_budget_guard_preflight_and_estimates(self):
         with FixtureProject() as p:
-            engine,t=p.engine();job=p.job(budget=BudgetLimits(job=Decimal('1')));assert_error(self,ErrorCode.BUDGET,lambda:engine.process(job));self.assertFalse(t.requests)
+            engine,t=p.engine();job=p.job(budget=BudgetLimits(job=Decimal('1')));assert_error(self,ErrorCode.MISSING_MODEL_PRICING,lambda:engine.process(job));self.assertFalse(t.requests)
             pricing=Pricing('fixture','fixture-model','USD','Synthetic test pricing',date(2026,1,1),Decimal('1'),Decimal('2'),Decimal('.5'),Decimal('1'))
             result=engine.process(replace(job,pricing=pricing));self.assertEqual(result.usage.requests,3);self.assertEqual(result.usage.unknown_calculated_requests,0);self.assertEqual(result.usage.known_calculated_cost.amount,Decimal('.00045'));self.assertIsNone(result.usage.actual_billing)
 

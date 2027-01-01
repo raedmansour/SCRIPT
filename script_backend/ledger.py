@@ -49,7 +49,7 @@ CACHE_LIMIT=256*1024*1024
 
 def require_billing_continuity(connection,metered):
     if metered and setting(connection,'restore_billing_hold')==now()[:7]:
-        raise EngineError(ErrorCode.BUDGET,'Metered work is held for this billing month after an unverified restoration.')
+        raise EngineError(ErrorCode.UNKNOWN_SPENDING,'Metered work is held for this billing month after an unverified restoration.')
 
 
 class DurableLedger:

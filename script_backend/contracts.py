@@ -100,8 +100,8 @@ class Price(StrictModel):
     currency: str = Field(pattern=r'^[A-Z]{3}$')
     source: str = Field(min_length=1,max_length=250)
     effective_date: date
-    input_per_million: Decimal = Field(ge=0,max_digits=18,decimal_places=8)
-    output_per_million: Decimal = Field(ge=0,max_digits=18,decimal_places=8)
+    input_per_million: Decimal = Field(gt=0,max_digits=18,decimal_places=8)
+    output_per_million: Decimal = Field(gt=0,max_digits=18,decimal_places=8)
     cached_per_million: Decimal | None = Field(default=None,ge=0,max_digits=18,decimal_places=8)
     cache_write_per_million: Decimal | None = Field(default=None,ge=0,max_digits=18,decimal_places=8)
     off_peak_factor: Decimal | None = Field(default=None,gt=0,le=1,max_digits=9,decimal_places=8)
@@ -121,6 +121,7 @@ class EngineSettings(StrictModel):
     activate: bool=False
     clear_active: bool=False
     price: Price|None=None
+    pricing_model: str | None = Field(default=None,max_length=250)
     reasoning_effort: Literal['default','low','medium','high'] | None = None
     reasoning_model: str | None = Field(default=None,max_length=250)
 

@@ -58,7 +58,7 @@ Replace the example with the actual trusted endpoint and use it in Engine. For a
 - A readable and writable host media directory for media and SRT sidecars. An empty directory is sufficient for first-run setup.
 - Local persistent storage for the database, encrypted vault and backups.
 
-The public [container image](https://github.com/raedmansour/SCRIPT/pkgs/container/script) is available at `ghcr.io/raedmansour/script:latest` and `ghcr.io/raedmansour/script:1.1.1`. Both can be pulled anonymously. The registry and source-build installations have been verified on Docker Desktop for Windows using Linux x86-64 containers. Other Docker host environments and architectures have not been independently verified. Python and Node.js are included in the source Docker build stages; neither is required on the host.
+The public [container image](https://github.com/raedmansour/SCRIPT/pkgs/container/script) is available at `ghcr.io/raedmansour/script:latest` and `ghcr.io/raedmansour/script:1.1.2`. Both can be pulled anonymously. The registry and source-build installations have been verified on Docker Desktop for Windows using Linux x86-64 containers. Other Docker host environments and architectures have not been independently verified. Python and Node.js are included in the source Docker build stages; neither is required on the host.
 
 Clone the public repository:
 
@@ -127,11 +127,11 @@ docker compose -p script -f compose.yaml -f compose.registry.yaml up -d --no-bui
 docker compose -p script -f compose.yaml -f compose.registry.yaml ps
 ```
 
-The override uses `latest` by default. To remain on a specific release, change its image tag to `1.1.1`.
+The override uses `latest` by default. To remain on a specific release, change its image tag to `1.1.2`.
 
 ### Alternative: build from source
 
-To build the local `script:1.1.1` image instead, use the base Compose configuration:
+To build the local `script:1.1.2` image instead, use the base Compose configuration:
 
 ```sh
 docker compose -p script up -d --build --wait
@@ -173,6 +173,8 @@ Manual mode queues processing when the owner requests it. Automatic mode can pro
 For supported models, choose **Reasoning Effort** below the model selector and use **Save changes**. SCRIPT remembers the level per provider and model. Default preserves the provider request used before v1.1.1. OpenAI GPT-6.2 Sol offers Low, Medium and High. DeepSeek Flash and V4 Pro offer Low and High because Medium would select High. Gemini levels depend on the model. OpenRouter and Ollama use model capability metadata from connection testing. Unsupported models hide the control.
 
 Reasoning can consume part of the completion allowance. The usage display reports reasoning tokens separately when available, and the spending guard counts them once in billable output.
+
+AI Engine shows the effective price per million tokens. SCRIPT uses verified standard text prices for listed models and preserves saved overrides. For an unlisted metered model, enter its input and output rates in the budget currency, add cached input and cache write rates where applicable, and select **Save changes**. An unpriced metered model cannot start a job. Estimates reserve the highest configured input rate and the full output allowance for each batch. They exclude retries.
 
 Set per-job and monthly limits in Engine and inspect usage in the web interface. Costs rely on configured model pricing and provider-reported usage where available. Unknown or uncertain usage and unfinished work are tracked by the application. Provider invoices are the authoritative billing record.
 

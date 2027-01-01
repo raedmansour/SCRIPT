@@ -1,5 +1,6 @@
 """Shared automation authorization checks at admission, claim and dispatch."""
 from .db import setting, decode
+from .model_pricing import current_price
 from script_engine.storage import fingerprint
 from script_engine.providers import reasoning_levels
 from script_engine.errors import EngineError, ErrorCode
@@ -37,11 +38,6 @@ def discovered_levels(connection, config):
     row = connection.execute('SELECT value FROM settings WHERE name=?',('provider-models:'+config['id'],)).fetchone()
     data = decode(row[0]) if row else {}
     return data.get('reasoning_levels', {}) if data.get('configuration') == discovery_key(config) else {}
-
-
-def current_price(connection, provider_id, model):
-    row=connection.execute('SELECT value FROM pricing WHERE provider_id=? AND model=?',(provider_id,model)).fetchone()
-    return decode(row[0]) if row else None
 
 
 def policy_valid(connection, authorization=None):

@@ -58,7 +58,7 @@ def verify(browser, origin, language, secure):
             "/auth/status": {"initialized": True, "setup_available": False},
             "/auth/session": {"authenticated": True, "role": "owner"},
             "/automation/status": {"mode": "manual", "queue_active": 0, "queue_waiting": 0},
-            "/version": {"version": "1.1.1", "update_available": False},
+            "/version": {"version": "1.1.2", "update_available": False},
             f"/library/works/{WORK}": {"id": WORK, "available": True, "metadata": {"title": "The Sopranos", "monitored": True}, "summary": {"total": 13, "ready": 10, "remaining": 11, "enhanced": 2, "missing": 1}},
             f"/library/works/{WORK}/seasons": [{"season": 2, "items": 13, "ready": 10, "monitored_incomplete": 11, "monitored": True, "effective_monitored": True}],
             f"/library/works/{WORK}/items": [item(n) for n in range(1,14)],

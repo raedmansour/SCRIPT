@@ -25,6 +25,7 @@ from script_engine.providers import REASONING_LEVELS, reasoning_levels
 from .db import Database, decode, encode, now, setting, save_setting
 from .files import checked_path, file_hash, verify_pair, publication_unresolved
 from .ledger import DurableLedger, budget, pricing
+from .model_pricing import RATES, default_price
 from .security import Vault, Sessions, validate_endpoint, guarded_transport
 from .automation_policy import (execution_options, current_price, policy_valid, saved_efforts,
                                 discovery_key, discovered_levels)
@@ -127,6 +128,12 @@ class Service:
             result = {name: setting(connection, name) for name in ('preferences','budget','active','automatic')}
             result['reasoning_levels'] = REASONING_LEVELS
             result['reasoning_efforts'] = saved_efforts(connection)
+            result['pricing_defaults'] = {
+                kind: {model:default_price(kind,model) for model in models}
+                for kind,models in RATES.items()
+            }
+            result['saved_prices'] = [decode(row[0]) for row in connection.execute('SELECT value FROM pricing')]
+            result['pricing_date'] = now()[:10]
             return result
 
     def save_reasoning_effort(self, connection, provider, effort):
@@ -403,7 +410,7 @@ class Service:
 
     def set_price(self, id, model, data, *, connection=None):
         item = pricing({'provider_id':id,'model':model,**data})
-        if item.effective_date > datetime.now(timezone.utc).date():
+        if item.effective_date > datetime.now(timezone.utc).date() or not item.input_per_million or not item.output_per_million:
             fail()
         with (self.db.transaction(True) if connection is None else nullcontext(connection)) as connection:
             self.get_provider(connection,id)
@@ -498,6 +505,10 @@ class Service:
         if automatic and (reprocess or not policy_valid(connection)):
             fail(ErrorCode.UNAUTHORIZED)
         price = current_price(connection,provider.id,provider.model)
+        if provider.metered and not price:
+            fail('missing_model_pricing')
+        if provider.metered and price['currency']!=current_budget['currency'] and (current_budget['job'] is not None or current_budget['monthly'] is not None):
+            fail('pricing_currency_mismatch')
         job_options = execution_options(prefs,connection,active)
         scope_data = {'kind':scope['kind'],'reference':scope_id,'pair_ids':decode(scope['pairs'])}
         result={'accepted':[],'skipped':[],'blocked':[]}
@@ -593,8 +604,8 @@ class Service:
             if not scope or not active:
                 fail('missing_prerequisites')
             pair_ids = decode(scope[0])
-            row = connection.execute('SELECT value FROM pricing WHERE provider_id=? AND model=?',(active['provider_id'],active['model'])).fetchone()
-            price = pricing(decode(row[0])) if row else None
+            price = pricing(current_price(connection,active['provider_id'],active['model']))
+            metered = self.get_provider(connection,active['provider_id']).metered
             pairs = [(id,decode(connection.execute('SELECT data FROM pairs WHERE id=?',(id,)).fetchone()[0])) for id in pair_ids[offset:offset+limit]]
             options = EngineOptions(**{**execution_options(prefs,connection,active),'timing':TimingStrategy(prefs['timing'])})
         result = []
@@ -603,5 +614,7 @@ class Service:
             work=plan_estimates(a,e,options,acknowledge_unmatched)
             estimated=Tokens(sum(b.input for b in work),sum(b.output for b in work))
             cost = price.reserve_estimate(estimated) if price else None
-            result.append({'pair_id':id,'translation_requests':len(work),'estimated_tokens':asdict(estimated),'estimated_cost':asdict(cost) if cost else None,'review_additional_requests':0})
+            entry={'pair_id':id,'translation_requests':len(work),'estimated_tokens':asdict(estimated),'estimated_cost':asdict(cost) if cost else None,'review_additional_requests':0}
+            if metered and not price:entry['code']='missing_model_pricing'
+            result.append(entry)
         return {'provider':active,'items':result,'total':len(pair_ids),'excludes_review_cost_and_retries':True}

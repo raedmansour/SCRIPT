@@ -14,7 +14,7 @@ from .db import decode, encode, now, setting
 from .files import verify_pair, JournaledOutput, recover_receipt, publication_unresolved, catalog_source_issue
 from .ledger import budget, pricing
 from .service import fail, provider_config, transition, record_authorization
-from .automation_policy import policy_valid
+from .automation_policy import policy_valid, current_price
 from .monitoring import file_monitored
 from script_engine.pipeline import PROMPT_VERSION
 
@@ -278,7 +278,7 @@ class JobManager:
                         state='paused' if command=='pause' else 'interrupted'
                     elif code=='unmonitored' or (auth['mode']=='automatic' and snapshot['pair'].get('catalog_file_id') and not file_monitored(connection,snapshot['pair']['catalog_file_id']) and not connection.execute('SELECT 1 FROM usage WHERE job_id=? AND record IS NOT NULL',(id,)).fetchone()):
                         state='awaiting-authorization'
-                    elif code in ('budget','request_limit'):
+                    elif code in ('budget','request_limit','missing_model_pricing','pricing_currency_mismatch','unknown_spending'):
                         state='blocked-budget'
                     elif code in ('configuration','missing_prerequisites','authentication','incompatible_subtitles','invalid_subtitle','source_discrepancy','source_changed','source_file_inaccessible','media_unavailable','unsafe_media_path','path_mapping_required','media-unavailable','path-mapping-required','trusted-library-root-required','unsafe-media-path','arabic-missing','english-missing','both-missing','ambiguous','selection-invalid','embedded-selection-required','unsupported-format','incompatible','stabilizing'):
                         state='blocked-prerequisites'
@@ -414,8 +414,7 @@ class JobManager:
                 if refresh_budget:
                     snap['budget']=setting(connection,'budget')
                 if refresh_pricing:
-                    price=connection.execute('SELECT value FROM pricing WHERE provider_id=? AND model=?',(snap['provider']['id'],snap['provider']['model'])).fetchone()
-                    snap['pricing']=decode(price[0]) if price else None
+                    snap['pricing']=current_price(connection,snap['provider']['id'],snap['provider']['model'])
                 if max_requests is not None:
                     if not 1<=max_requests<=5000:
                         fail()

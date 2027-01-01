@@ -22,6 +22,7 @@ from script_engine.accounting import Money
 from .contracts import Login, Preferences, Mode, Budget, Provider, ProviderDraft, ProviderView, EngineSettings, Credential, Active, Price, BillingEvidence, Admission, Action, JobView, UsageView, ErrorEnvelope
 from . import __version__
 from .releases import ReleaseCheck
+from .model_pricing import current_price
 from .db import encode, decode, now, setting
 from .security import Config
 from .service import Service, fail
@@ -326,6 +327,8 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
                         fail('configuration')
                     service.save_reasoning_effort(connection, selected, body.reasoning_effort)
                 if body.price is not None:
+                    if body.pricing_model is not None and body.pricing_model != selected.model:
+                        fail('configuration')
                     service.set_price(body.provider_id,selected.model,body.price.model_dump(mode='json'),connection=connection)
                 if body.activate:
                     service.select(body.provider_id,selected.model,require_verified_selection=True,connection=connection)
@@ -392,7 +395,13 @@ def create_app(config=None, *, transport_factory=None, integration_transport_fac
     @protected.get('/pricing')
     def get_price(offset: Offset=0,limit: Limit=50):
         with service.db.transaction() as connection:
-            return [decode(row[0]) for row in connection.execute('SELECT value FROM pricing ORDER BY provider_id,model LIMIT ? OFFSET ?',(limit,offset))]
+            prices={(r['provider_id'],r['model']):decode(r['value']) for r in connection.execute('SELECT * FROM pricing')}
+            for row in connection.execute('SELECT id,config FROM providers'):
+                model=decode(row['config']).get('model')
+                if model and (row['id'],model) not in prices:
+                    price=current_price(connection,row['id'],model)
+                    if price:prices[row['id'],model]=price
+            return [prices[key] for key in sorted(prices)[offset:offset+limit]]
 
     @protected.get('/scopes')
     def scopes(offset: Offset=0,limit: Limit=50):

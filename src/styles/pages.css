@@ -939,6 +939,12 @@ html[dir=rtl] .live-detail-hero{background-image:linear-gradient(270deg,var(--ca
 .model-selector .select-trigger{width:100%;min-width:0}
 .model-selector .select-trigger>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .model-settings { display:grid; gap:14px; min-width:0; }
+.model-pricing { display:grid; gap:10px; font-size:13px; }
+.model-pricing summary { cursor:pointer; color:var(--text-secondary); line-height:1.7; }
+.model-pricing-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; }
+.model-pricing details .model-pricing-grid { margin-top:12px; }
+.model-pricing-grid label { font-size:13px; }
+@media(max-width:1000px) { .model-pricing-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 .reasoning-control > span { font-size:14px; font-weight:500; }
 .reasoning-control .segmented { width:100%; }
 .reasoning-control .segmented label { position:relative; flex:1; min-width:0; cursor:pointer; }

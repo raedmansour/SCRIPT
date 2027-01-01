@@ -325,9 +325,9 @@ class BaseAdapter:
 def _chat_usage(body):
     u=body.get('usage');
     if not isinstance(u,dict):return None,None
-    prompt=u.get('prompt_tokens_details');completion=u.get('completion_tokens_details')
+    prompt=u.get('prompt_tokens_details') or u.get('input_tokens_details');completion=u.get('completion_tokens_details')
     prompt=prompt if isinstance(prompt,dict) else {};completion=completion if isinstance(completion,dict) else {}
-    try:tokens=Tokens(_integer(u.get('prompt_tokens')),_integer(u.get('completion_tokens')),_integer(prompt.get('cached_tokens',u.get('prompt_cache_hit_tokens'))),_integer(completion.get('reasoning_tokens')),_integer(prompt.get('cache_write_tokens')))
+    try:tokens=Tokens(_integer(u.get('prompt_tokens')),_integer(u.get('completion_tokens')),_integer(prompt.get('cached_tokens',u.get('prompt_cache_hit_tokens'))),_integer(completion.get('reasoning_tokens')),_integer(prompt.get('cache_write_tokens',u.get('cache_write_tokens'))))
     except ValueError:tokens=None
     return tokens,_cost(u.get('cost'))
 

@@ -186,6 +186,7 @@ class CatalogAdmission:
             if not active:
                 return {**result,'eligible_pairs':len(files),'estimates':[],'provider':None,'estimated_cost':None}
             price=pricing(current_price(connection,active['provider_id'],active['model']))
+            metered=self.service.get_provider(connection,active['provider_id']).metered
             rows=[file_row(connection,id) for id in list(files)[:limit]]
             options=EngineOptions(**{**execution_options(prefs,connection,active),'timing':TimingStrategy(prefs['timing'])})
         estimates=[]
@@ -195,7 +196,9 @@ class CatalogAdmission:
                 work=plan_estimates(Path(pair['arabic']),Path(pair['english']),options,request.get('acknowledge_unmatched',False) or options.timing==TimingStrategy.ARABIC)
                 tokens=Tokens(sum(b.input for b in work),sum(b.output for b in work))
                 money=price.reserve_estimate(tokens) if price else None
-                estimates.append({'file_id':row['id'],'translation_requests':len(work),'estimated_tokens':asdict(tokens),'estimated_cost':asdict(money) if money else None})
+                entry={'file_id':row['id'],'translation_requests':len(work),'estimated_tokens':asdict(tokens),'estimated_cost':asdict(money) if money else None}
+                if metered and not price:entry['code']='missing_model_pricing'
+                estimates.append(entry)
             except (EngineError,OSError) as exc:
                 estimates.append({'file_id':row['id'],'estimated_cost':None,'code':str(exc.code) if isinstance(exc,EngineError) else 'missing_prerequisites'})
         return {**result,'eligible_pairs':len(files),'estimates':estimates,'provider':active,'excludes_review_cost_and_retries':True}

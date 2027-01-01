@@ -49,6 +49,7 @@ class BackendTests(TestCase):
         self.service.put_provider('fixture',{'kind':'openai','model':'fixture-model','enabled':True})
         self.service.credential('fixture',self.secret)
         self.service.select('fixture','fixture-model')
+        self.service.set_price('fixture','fixture-model',{'currency':'USD','source':'fixture','effective_date':datetime.now(timezone.utc).date().isoformat(),'input_per_million':'1','output_per_million':'1'})
 
     def pair(self):
         self.service.register_pair('pair',self.project.a,self.project.e,self.project.out,identity_confirmed=True)
@@ -533,7 +534,12 @@ class BackendTests(TestCase):
         self.provider(); self.pair()
         self.service.set_budget({'currency':'USD','job':'5','monthly':None})
         job=self.service.admit('scope',actor='owner',approved=True,allow_paid=True)[0]
+        # Legacy queued work may have been admitted before pricing was required.
+        with self.service.db.transaction(True) as connection:
+            connection.execute("UPDATE jobs SET snapshot=json_set(snapshot,'$.pricing',null) WHERE id=?",(job,))
+            connection.execute("UPDATE authorizations SET evidence=json_set(evidence,'$.pricing',null) WHERE job_id=?",(job,))
         self.assertEqual(self.process(job)['state'],'blocked-budget')
+        self.assertEqual(self.manager.get(job)['error'],'missing_model_pricing')
         self.assertEqual(len(self.transport.requests),0)
         self.service.set_price('fixture','fixture-model',{'currency':'USD','source':'fixture price','effective_date':datetime.now(timezone.utc).date().isoformat(),'input_per_million':'1','output_per_million':'1','cached_per_million':'1','cache_write_per_million':'1'})
         with self.assertRaises(EngineError):
@@ -573,7 +579,7 @@ class BackendTests(TestCase):
         self.service.preferences(prefs)
         estimate=self.service.preflight('scope')
         self.assertEqual(estimate['items'][0]['translation_requests'],3)
-        self.assertIsNone(estimate['items'][0]['estimated_cost'])
+        self.assertGreater(estimate['items'][0]['estimated_cost']['amount'],0)
         self.assertEqual(len(self.transport.requests),0)
         job=self.service.admit('scope',actor='owner',approved=True,allow_paid=True)[0]
         fixture=FixtureHandler()
@@ -661,6 +667,37 @@ class BackendTests(TestCase):
         self.assertEqual(len(self.transport.requests),1)
         self.assertEqual(self.service.ledger.summary(job).requests,1)
         self.assertEqual(len(list(self.project.out.glob('*.srt'))),0)
+
+    def test_model_price_defaults_and_manual_overrides(self):
+        from script_backend.model_pricing import current_price
+        self.provider()
+        self.pair()
+        self.service.select('fixture','gpt-6.2-sol')
+        self.service.set_budget({'currency':'USD','job':None,'monthly':'4'})
+        with self.service.db.transaction() as c:
+            price=current_price(c,'fixture','gpt-6.2-sol')
+            self.assertEqual([price[k] for k in ('input_per_million','output_per_million','cached_per_million','cache_write_per_million')],['2.00','10.00','0.10','2.50'])
+            self.assertIsNone(current_price(c,'fixture','deepseek-flash'))
+            self.assertIsNone(current_price(c,'fixture','gpt-6.2-sol-unverified'))
+            self.assertEqual(current_price(c,'fixture','fixture-model')['source'],'fixture')
+        estimate=self.service.preflight('scope')['items'][0]
+        self.assertGreater(estimate['estimated_cost']['amount'],0)
+        job=self.service.admit('scope',actor='owner',approved=True,allow_paid=True)[0]
+        self.assertFalse(self.transport.requests)
+        override={'currency':'USD','effective_date':datetime.now(timezone.utc).date().isoformat(),
+                  'source':'owner rate','input_per_million':'3','output_per_million':'9'}
+        self.service.set_price('fixture','gpt-6.2-sol',override)
+        with self.service.db.transaction() as c:
+            self.assertEqual(current_price(c,'fixture','gpt-6.2-sol')['source'],'owner rate')
+            snapshot=json.loads(c.execute('SELECT snapshot FROM jobs WHERE id=?',(job,)).fetchone()[0])
+            self.assertEqual(snapshot['pricing'],price)
+        self.service.select('fixture','unpriced-model')
+        self.assertEqual(self.service.preflight('scope')['items'][0]['code'],'missing_model_pricing')
+        with self.assertRaises(EngineError) as exc:
+            self.service.admit('scope',actor='owner',approved=True,allow_paid=True,reprocess=True)
+        self.assertEqual(exc.exception.code,'missing_model_pricing')
+        with self.assertRaises(EngineError):
+            self.service.set_price('fixture','unpriced-model',{**override,'input_per_million':'0'})
 
     def test_reasoning_effort_persistence_and_job_snapshots(self):
         self.provider()

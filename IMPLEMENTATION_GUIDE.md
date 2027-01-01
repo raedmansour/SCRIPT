@@ -27,6 +27,17 @@ Run the backup suite separately with an empty temporary backup directory. The br
 
 Keep the frontend package, lockfile, backend version, Docker label and local Compose image tag in sync for a release. The [publication workflow](.github/workflows/publish-docker.yml) checks the version on release tags and publishes both the versioned tag and `latest`. A push to main alone does not publish an image.
 
+## SCRIPT v1.1.2
+
+- Model pricing now uses verified standard text rates for supported OpenAI, DeepSeek and Gemini models. Saved rates take precedence. OpenAI GPT-6.2 Sol uses USD 2.00 input, 10.00 output, 0.10 cached input and 2.50 for default 30-minute cache writes per million tokens.
+- AI Engine shows effective rates and accepts manual pricing for unlisted models through Save changes. A metered model requires known pricing before admission.
+- Admission and activity messages distinguish missing pricing, insufficient spending limits, currency mismatches and unknown prior charges in Arabic and English.
+- Preflight, admission and explicit pricing refresh share the same model lookup. Reasoning is included in billable output. Cache writes use their own rate when reported.
+
+Existing job snapshots, subtitles, provider selections and reasoning preferences are preserved. This update does not initiate reprocessing.
+
+See the [installation and update instructions](https://github.com/raedmansour/SCRIPT/blob/v1.1.2/README.md).
+
 ## SCRIPT v1.1.1
 
 - The Translation Engine now shows a localized Reasoning Effort control below the model selector for supported models. Save Changes remembers the selection per provider and model.

@@ -54,6 +54,20 @@ class ProvidersTest(unittest.TestCase):
             if kind==ProviderKind.DEEPSEEK:self.assertEqual(body['thinking'],{'type':'disabled'})
             else:self.assertNotIn('thinking',body)
 
+    def test_openai_cache_write_and_reasoning_are_counted_once(self):
+        from datetime import date
+        price=Pricing('p','gpt-6.2-sol','USD','official',date(2027,1,1),Decimal('2'),Decimal('10'),Decimal('.1'),Decimal('2.5'))
+        usage={'prompt_tokens':12000,'completion_tokens':1500,
+               'prompt_tokens_details':{'cached_tokens':4000,'cache_write_tokens':7000},
+               'completion_tokens_details':{'reasoning_tokens':900}}
+        adapter,_=self.adapter(ProviderKind.OPENAI,lambda r,c:chat_response('synthetic','gpt-6.2-sol',usage=usage),model='gpt-6.2-sol')
+        result=adapter.generate(replace(self.request,reasoning_effort='medium'),self.cancel)
+        self.assertEqual(result.tokens,Tokens(12000,1500,4000,900,7000))
+        self.assertEqual(price.calculate(result.tokens).amount,Decimal('.0349'))
+        self.assertEqual(price.reserve_estimate(Tokens(12000,1500)).amount,Decimal('.045'))
+        del usage['prompt_tokens_details']['cache_write_tokens']
+        self.assertIsNone(price.calculate(adapter.generate(self.request,self.cancel).tokens))
+
     def test_unsupported_effort_is_rejected_before_transport(self):
         for kind,model in ((ProviderKind.OPENAI,'gpt-4o'),(ProviderKind.DEEPSEEK,'deepseek-flash'),
                            (ProviderKind.GEMINI,'gemini-3-pro-preview'),(ProviderKind.CUSTOM,'gpt-6.2-sol'),

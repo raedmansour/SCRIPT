@@ -165,8 +165,10 @@ class UsageLedger:
         with self._lock:
             now=self._clock();estimate=pricing.reserve_estimate(estimated_tokens) if pricing else None
             if metered and (limits.job is not None or limits.monthly is not None):
-                if estimate is None or estimate.currency!=limits.currency:
-                    raise EngineError(ErrorCode.BUDGET,'A spending limit requires known pricing in the configured currency.')
+                if estimate is None:
+                    raise EngineError(ErrorCode.MISSING_MODEL_PRICING,'A spending limit requires known model pricing.')
+                if estimate.currency!=limits.currency:
+                    raise EngineError(ErrorCode.PRICING_CURRENCY_MISMATCH,'Model pricing must use the budget currency.')
                 all_costs=[(r.reservation,r.guard_cost) for r in self._records.values()]+[(r,r.estimated_cost) for r in self._outstanding.values()]
                 for limit,predicate in [(limits.job,lambda r:r.job_id==job_id),(limits.monthly,lambda r:(r.timestamp.year,r.timestamp.month)==(now.year,now.month))]:
                     if limit is None:continue
@@ -174,7 +176,7 @@ class UsageLedger:
                     for r,cost in all_costs:
                         if not r.metered or not predicate(r):continue
                         if cost is None or cost.currency!=limits.currency:
-                            raise EngineError(ErrorCode.BUDGET,'Outstanding or historical spending is unknown in this budget currency.')
+                            raise EngineError(ErrorCode.UNKNOWN_SPENDING,'Outstanding or historical spending is unknown in this budget currency.')
                         total+=cost.amount
                     if total+estimate.amount>limit:
                         raise EngineError(ErrorCode.BUDGET,'Estimated request would exceed the configured spending limit.')
