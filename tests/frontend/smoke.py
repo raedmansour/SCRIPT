@@ -78,7 +78,7 @@ def main():
                 url=f'http://127.0.0.1:{fp}/'
                 time.sleep(1)
                 start=time.monotonic()
-                evidence=Path(os.environ.get('SCRIPT_TEST_EVIDENCE',str(ROOT/'docs/stage05-evidence')))
+                evidence=Path(os.environ.get('SCRIPT_TEST_EVIDENCE',str(ROOT/'test-results'/'smoke')))
                 evidence.mkdir(parents=True,exist_ok=True)
                 page.goto(url)
                 expect(page.get_by_role('heading',name='Create owner account')).to_be_visible()

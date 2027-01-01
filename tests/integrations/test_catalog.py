@@ -80,7 +80,7 @@ class IntegrationTests(TestCase):
                     response=client.put(base+'/integrations/'+kind,headers=headers,json={**draft,'verification':verification,'mappings':[{'source':'/tv','destination':str(media)}]})
                     self.assertEqual(response.status_code,200,response.text)
                     self.assertEqual(response.json()['status'],'synchronized')
-                    self.assertEqual(client.put(base+'/integrations/'+kind,headers=headers,json={**draft,'url':'http://192.168.100.200:8989','verification':verification}).status_code,400)
+                    self.assertEqual(client.put(base+'/integrations/'+kind,headers=headers,json={**draft,'url':'http://192.168.1.10:8989','verification':verification}).status_code,400)
                     self.assertNotIn('synthetic-secret',response.text)
                     self.assertEqual(client.post(base+'/integrations/'+kind+'/connection-test',headers=headers,json={'url':draft['url']}).status_code,200)
                     response=client.post(base+'/integrations/'+kind+'/sync',headers=headers)
@@ -179,7 +179,7 @@ class IntegrationTests(TestCase):
                 token=client.post('/api/v1/auth/session',json={'owner_token':config.owner_token}).json()['token']
                 headers={'Authorization':'Bearer '+token}
                 route='/api/v1/integrations/sonarr'
-                draft={'url':'http://192.168.100.200:8989','secret':'owner-key'}
+                draft={'url':'http://192.168.1.10:8989','secret':'owner-key'}
                 self.assertEqual(client.post(route+'/connection-test',json=draft).status_code,401)
                 proof=client.post(route+'/connection-test',headers=headers,json=draft).json()['verification']
                 self.assertEqual(client.get('/api/v1/integrations',headers=headers).json(),[])
@@ -239,7 +239,7 @@ class IntegrationTests(TestCase):
         import socket
         from unittest.mock import patch
         from script_backend.media_client import endpoint,integration_transport,Client
-        for url in ('http://192.168.100.200:8989','http://[fd00::200]:8989','http://sonarr:8989'):
+        for url in ('http://192.168.1.10:8989','http://[fd00::200]:8989','http://sonarr:8989'):
             self.assertEqual(endpoint(url),url)
         for url in ('http://169.254.169.254','http://[fe80::1]','http://8.8.8.8'):
             with self.assertRaises(EngineError):

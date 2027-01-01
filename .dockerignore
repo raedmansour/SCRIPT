@@ -10,6 +10,10 @@
 !postcss.config.cjs
 !public/
 !public/**
+# Development preview artwork and the full-size branding master are source assets.
+public/backdrops/
+public/posters/
+public/script-logo.png
 !src/
 !src/**
 !script_backend/
@@ -38,3 +42,13 @@
 **/*.log
 **/*.srt
 **/*.SRT
+**/*.tmp
+**/*.bak
+**/*.tsbuildinfo
+**/.DS_Store
+**/Thumbs.db
+**/.venv
+**/.mypy_cache
+**/.ruff_cache
+**/test-results
+**/coverage

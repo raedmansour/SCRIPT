@@ -222,7 +222,7 @@ npm.cmd test
 npm.cmd run build
 ```
 
-See [local operation](docs/stage05-frontend.md#local-operation) for backend and Vite startup, and the [implementation guide](IMPLEMENTATION_GUIDE.md) for detailed architecture, historical verification and release notes. Optional historical tests requiring private subtitle fixtures skip when those files are absent.
+See [local operation](docs/stage05-frontend.md#local-operation) for backend and Vite startup, and the [implementation guide](IMPLEMENTATION_GUIDE.md) for architecture, regression checks and release notes. Optional historical tests requiring private subtitle fixtures skip when those files are absent.
 
 ## License
 
